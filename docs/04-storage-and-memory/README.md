@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-25
+status: stable
+description: "数据位置总览：storage、memory、calldata 各管什么"
+---
+
 # 存储与内存布局
 
 理解数据在 EVM 里**放在哪、怎么排**，是读懂 gas 优化、代理升级、汇编以及一大批 Ethernaut 关卡（Vault、Privacy、Preservation、Alien Codex……）的前提。

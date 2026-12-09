@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-25
+status: stable
+description: "ABI 编码规则：函数选择器、参数编码与 abi.encode 系列函数"
+---
+
 # 合约 ABI 规范
 
 > 大部分译自 Solidity 官方文档,不准确处以[原文](https://docs.soliditylang.org/en/latest/abi-spec.html)为准。

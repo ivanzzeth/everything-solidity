@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-06
+status: stable
+description: "Solidity 省 gas 的常用技巧，以及哪些说法已经过时"
+---
+
 # 优化你的 Solidity 代码
 
 ## 优化技巧
@@ -30,11 +37,9 @@ EVM 一次只对 32 字节 / 256 位操作。这意味着如果你使用 `uint8`
 
 ### Mapping 往往比 Array 更便宜
 
-由于 EVM 的工作方式，`Array` 并不是连续的存储在内存中，而是跟 `Mapping` 一样。你可以打包 `Array`，而 `Mapping` 不能打包。因此，如果你使用像 `uint8` 一样能打包的较小的元素，使用 `Array` 会更便宜。你不能够获取 `Mapping` 的长度或获取它的所有元素。所以，取决于你的用例，你可能只能使用 `Array`，即便它会花费更多 gas。
+动态数组在 storage 里是连续的：长度存在槽 `p`，元素从 `keccak256(p)` 起依次排列（见[存储布局](../04-storage-and-memory/storage-layout.md)）。按下标访问时，数组要多读一次长度槽、多做一次越界检查，`push` 还要多写一次长度；mapping 没有这两项开销，所以单点读写通常更便宜。
 
-> [!NOTE]
-> **2026 更新**：这句说法不准确。动态数组在 storage 里**是连续的**：长度存在槽 `p`，元素从 `keccak256(p)` 起依次排列（见[存储布局](../04-storage-and-memory/storage-layout.md)）。数组更贵主要是因为多了长度槽的读写和越界检查；mapping 没有这两项开销。
-
+反过来，数组的元素可以打包：像 `uint8` 这样的小元素，32 个挤在一个槽里，批量读写时数组反而更省。另外 mapping 拿不到长度、也无法遍历全部元素。所以按用例选：只按 key 查找用 mapping，需要遍历或计数就用数组（或 mapping 加一个计数器）。
 
 ### 不是所有的元素都可以打包
 
@@ -48,21 +53,17 @@ EVM 一次只对 32 字节 / 256 位操作。这意味着如果你使用 `uint8`
 
 每个合约调用会花费大量的 gas。为了优化，可以将你需要的**所有数据**通过**一次合约调用**获取到，而不是分多个合约调用。这跟许多其他语言的优化不太一样，Solidity 是特例。
 
-### 使用 external 函数修饰符
+### 引用类型参数用 calldata
 
-对于所有 `public` 修饰的函数，输入参数会自动的拷贝到内存中，这会消耗 gas。如果你的函数只会在外部调用，那么你应该应该把它标记为 `external`。`external` 函数不会拷贝入参到内存，能从 `calldata` 直接读取。当入参较大的时候，做这个修改会节省很多 gas。
+数组、`bytes`、`string`、struct 这类引用类型的参数，如果声明为 `memory`，调用时会把整份数据从 calldata 拷贝进内存，参数越大越贵。函数里只读不改的话，就声明为 `calldata`，直接从调用数据里读，省掉这次拷贝。
 
-> [!NOTE]
-> **2026 更新**：Solidity 0.6.9 起，`public` 函数的参数也可以声明为 `calldata`。现在省 gas 的关键是参数用 `calldata` 而不是 `memory`，用 `external` 还是 `public` 已经不是重点。
-
+早期只有 `external` 函数的参数能用 `calldata`，所以老文章会说"只在外部调用的函数标成 `external` 省 gas"。Solidity 0.6.9 起 `public` 函数的参数也能用 `calldata`，关键在参数的数据位置，用 `external` 还是 `public` 影响不大。
 
 ### 删除你不需要的变量
 
-在以太坊中释放存储空间会退回一部分的 gas。如果你不再需要使用这个变量，那么你应该用 `delete` 关键字或将其值置为默认值来删除它。这将帮助区块链的大小更小。
+把 storage 槽从非零改回零会退回一部分 gas。不再需要的变量，可以用 `delete` 或赋默认值清掉。
 
-> [!NOTE]
-> **2026 更新**：London 升级（EIP-3529，2021）大幅削减了退款：把 SSTORE 槽清零的退款降到 4800 gas，并且单笔交易的退款上限降为实际消耗 gas 的 1/5。gas token 这类靠退款套利的玩法已经失效。
-
+退款的力度在 London 升级（EIP-3529，2021）后大幅缩水：清零一个槽只退 4800 gas，并且单笔交易的总退款不超过实际消耗的 1/5。所以清理存储是"顺手能省一点"，不是能拿来设计的省钱手段；早年靠退款套利的 gas token 也因此失效。
 
 ### 充分利用“短路规则”
 
@@ -80,7 +81,7 @@ contract Demo
     // The below function updates the storage counter every time
     // This is a bad coding practice and should be avoided
     // as updating a storage variable is expensive
-    function badFunction(){
+    function badFunction() external {
         for (uint i = 0; i < 100; i++){
             counter++;
         }
@@ -89,7 +90,7 @@ contract Demo
     // This function uses a stack variable, j for calculations
     // and updates the storage variable at the last.
     // it's cheaper as updating a stack variable is almost free
-    function betterfunction(){
+    function betterFunction() external {
         uint j;
         for (uint i = 0; i < 100; i++){
             j++;
@@ -114,49 +115,42 @@ contract Demo
 
 为什么我们需要开启这个优化？不能只是 Solidity 的正常运行模式吗？嗯，它存在的原因是因为这种优化比正常编译需要更长的时间来运行。在开发中，这种较长的编译时间可能会很烦人，因此默认情况下它是关闭的。
 
-如果您使用 Truffle，您可以在 `truffle-config.js` 文件中使用此设置启用优化：
+Foundry 在 `foundry.toml` 里开启：
 
-> [!NOTE]
-> **2026 更新**：Truffle 已于 2023 年停止维护。现在的主流是 Foundry，在 `foundry.toml` 里写 `optimizer = true` 和 `optimizer_runs = 200`；Hardhat 则在 `hardhat.config` 的 `solidity.settings.optimizer` 里配置。
+```toml
+[profile.default]
+optimizer = true
+optimizer_runs = 200
+```
 
+Hardhat 在 `hardhat.config.ts` 里开启：
 
-```javascript
-module.exports = {
-...
-  solc: {
-    optimizer: {
-      enabled: true,
-      runs: 200
-    }
-  }
-}
+```typescript
+export default {
+  solidity: {
+    version: "0.8.28",
+    settings: { optimizer: { enabled: true, runs: 200 } },
+  },
+};
 ```
 
 运行次数 ( `runs`) 大致指定了部署代码的每个操作码在合约生命周期内执行的频率。这意味着它是代码大小（部署成本）和代码执行成本（部署后的成本）之间的权衡参数。`runs` 为 1将产生简短但昂贵的代码。相反，较大的 `runs` 参数将生成更长但更省 gas 的代码。`runs` 的最大值为 `2**32-1` 。
 
-### 写字面值而不是计算值
+### 常量交给编译器算
 
-如果你知道在编译时已经知道一些数据的值，直接写这个值。不要在编译时使用 Solidity 函数来导出数据的值。这样做可能不太方便，但可以避免浪费气体。
-
-> [!NOTE]
-> **2026 更新**：开启优化器时，现代 solc 通常会在编译期就算好 `constant` 里 `keccak256(字面量)` 的值，两种写法实际差距很小。拿不准就用 `forge test --gas-report` 实测。
-
+能在编译期确定的值，声明成 `constant` 或 `immutable`：它们不占 storage 槽，读取时直接内联进字节码，比普通状态变量便宜得多。
 
 ```solidity
-//Good
-bytes32 constant hash = 'uiHk78Uidaf....';
-
-//Bad
-bytes32 constant hash = keccack256(abi.encodePacked('MyDataToHash'));
+bytes32 constant ROLE = keccak256("MINTER_ROLE");
 ```
 
-### 使用 Proxy 合约对同一个合约进行多次部署
+早年的建议是把 `keccak256(...)` 手算成字面量再写进代码。现在开启优化器后，solc 会在编译期算好 `constant` 里对字面量的哈希，两种写法差距很小，可读性更重要。拿不准就用 `forge test --gas-report` 实测。
 
-合约部署的成本是很高的。如果你需要对同一份代码进行多次部署的话，这个开销非常庞大。通过使用 Proxy 合约，这个合约实际使用 `delegate_call` 去调用实现合约，执行的上下文环境在 proxy 合约中，但使用的是实现合约的代码。因此将实现合约部署一次，proxy 合约多次部署，即可达到一样的效果。但由于 proxy 合约部署成本比实现合约更低，从而节省了 gas。
+### 用最小代理批量部署同一份合约
 
-> [!NOTE]
-> **2026 更新**：这种做法的标准实现是 EIP-1167 最小代理（Minimal Proxy），OpenZeppelin 的 `Clones` 库可以直接用；用 `cloneDeterministic` 还能借助 CREATE2 预先算出部署地址。
+合约部署很贵。如果同一份代码要部署很多份（比如每个用户一个金库），可以只部署一次实现合约，再为每份实例部署一个很小的代理合约：代理用 `delegatecall` 调用实现合约的代码，但状态存在代理自己身上。
 
+标准做法是 EIP-1167 最小代理（Minimal Proxy），整个代理只有 45 字节，部署成本远低于完整合约。OpenZeppelin 的 `Clones` 库可以直接用，`cloneDeterministic` 还能借助 CREATE2 预先算出部署地址。代价是每次调用多一次 `delegatecall`（约 2600 gas 冷访问），调用频繁的合约要权衡。
 
 ### 使用汇编代码
 
@@ -170,4 +164,4 @@ bytes32 constant hash = keccack256(abi.encodePacked('MyDataToHash'));
 
 [2] [How to optimize gas cost in a Solidity smart contract? 6 tips](https://eattheblocks.com/how-to-optimize-gas-cost-in-a-solidity-smart-contract-6-tips/)
 
-[3] [Solidity: The Optimizer](https://docs.soliditylang.org/en/v0.8.11/internals/optimizer.html)
+[3] [Solidity: The Optimizer](https://docs.soliditylang.org/en/latest/internals/optimizer.html)

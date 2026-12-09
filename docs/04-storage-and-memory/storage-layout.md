@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-09-05
+status: stable
+description: "状态变量在 storage 槽里怎么排布，以及如何读出 private 数据"
+---
+
 # Solidity 存储布局
 
 ## 简介

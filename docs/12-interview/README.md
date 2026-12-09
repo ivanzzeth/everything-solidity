@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-13
+status: stable
+description: "Solidity 面试题：开发、测试、部署、优化、安全、标准"
+---
+
 # 智能合约面试题
 
 > 原题来自笔记里的面试题清单（智能合约部分）。原来有答案的保留原文，用 **A：** 标出；原来空着的已补上答案，用 **A（补）：** 标出，方便区分。
@@ -40,10 +47,9 @@ A（补）：在 mapping 之外再维护一个 key 数组，加一个 `key → �
 
 **Q：send()、transfer()的区别与联系**
 
-A: 使用 transfer 函数可以进行ETH的转账，如果余额不足或被收款方拒绝，transfer 将抛出异常。如果收款方的 receive 或 fallback 函数存在，会执行它。send 函数是 transfer 的低级版本，并且执行失败不会抛出异常，只是单纯的用 false 返回值来标记。这两个函数均只转发 2300 gas 用于执行ETH转账，目的是防止重入。
+A: 两者都用来转 ETH，都只给收款方转发 2300 gas。区别在失败时的行为：`transfer` 失败（余额不足、收款方拒收）会直接 revert；`send` 不 revert，只返回 `false`，调用方必须自己检查。收款方如果有 `receive` 或 `fallback` 函数，会执行它。
 
-> [!NOTE]
-> **2026 更新**：现在两者都不推荐了。EIP-1884 提高了部分操作码的 gas 价格，固定只给 2300 gas 可能让合约钱包收款失败。推荐写法是 `(bool ok, ) = to.call{value: amount}(""); require(ok);`，再配合检查-效果-交互模式和重入锁来防重入。
+这两个函数现在都不推荐使用了。2300 gas 当初是为了防重入，但 EIP-1884 提高了部分操作码的价格之后，2300 gas 可能不够合约钱包执行收款逻辑，正常用户会收不到钱。推荐写法是 `(bool ok, ) = to.call{value: amount}(""); require(ok);`，防重入交给检查-效果-交互模式和重入锁。
 
 **Q：讲一讲你对 private 关键字的理解？**
 
@@ -168,17 +174,15 @@ A：
 
 简单的想法：根据当时发生的大概时间点，推算该 event 发生的区块的区间。将这一段区间的区块获取后，进行解析，拿到对应的 events，这样就可以与自己期望的 event 做一个匹配，看是否相等。
 
-利用 bloomFilter：通过它可以加速 event 的精确匹配。因为 bloomFilter 可以快速查询一个 key  是否大概率在里面，如果 bloomFilter 在查询时返回 false，那就一定不在。每 4098 个区块共有一个组 bloomFilter，通过它可以快速缩小范围，确定大致范围后，遍历这 4098 个区块去相应的区块 bloomFilter 查询，就能够确定是哪一个区块产生了该 event。
+其实前提不成立：没有 indexed 参数，日志的 topics 里也仍然有 `topics[0]`，也就是事件签名哈希（匿名事件除外）。所以可以直接用 `eth_getLogs` 按合约地址加 `topics[0]` 过滤，拿到这类事件的全部日志，再在本地解码 data 找出想要的那条。
 
-> [!NOTE]
-> **2026 补充**：没有 indexed 参数，topics 里也仍然有 `topics[0]`，也就是事件签名哈希，所以可以直接用 `eth_getLogs` 按合约地址加 `topics[0]` 过滤，再在本地解码 data 做匹配。geth 的分段 bloom 是 4096 个区块一段（原文写的 4098 应为笔误）。
+节点之所以能快速完成这种过滤，靠的是 bloom filter：每个区块头里有一个日志 bloom，查询返回"不在"就一定不在，可以直接跳过整个区块。geth 还把每 4096 个区块的 bloom 按位重组成一段（bloombits），先在段级别排除，再逐块确认，范围查询因此很快。
 
 **Q：如果知道一个时间点，如何计算它所对应的区块号？**
 
-A：(当前区块时间 - 已知时间点时间) / 出块速度 这能够得到这段时间大致产生了多少区块。再用当前区块号减去已产生的区块数，就能够**估算**出对应的区块号。区块链的出块速度是不确定的，因此只能大致估算。
+A：先估算：(当前区块时间 - 目标时间) / 出块间隔，得到这段时间大致产生了多少区块，用当前区块号减去它就是估计值。合并后以太坊主网每 12 秒一个 slot，但 slot 可能空缺（没出块），所以这只是近似。
 
-> [!NOTE]
-> **2026 补充**：要精确定位，就按 `block.timestamp` 在区块号上做二分查找，只需 O(log n) 次 RPC。合并后以太坊主网每 12 秒一个 slot，但 slot 可能空缺（没出块），所以估算仍然只是近似。
+要精确定位，就按区块的 `timestamp` 在区块号上做二分查找（区块时间戳单调递增），只需 O(log n) 次 RPC。可以拿估算值作为二分的起点，进一步减少请求次数。
 
 **Q：假设有一个函数 `function removeArrayLastElement(uint[] memory array) public pure returns (uint[] memory)` 用途是删除 memory 数组的最后一个元素并返回，能做到时间复杂度为 O(1) 的实现吗（意味着你无法批量移动/复制元素）？如果是移除第一个元素呢？**
 
@@ -259,10 +263,11 @@ A（补）：同质化代币标准，接口包括 `totalSupply`、`balanceOf`、
 
 **Q：你一般如何使用 `transfer` 函数（如何使用更安全）？**
 
-A：在调用该函数前，需要遵循 Checks-Effects-Interactions 原则。由于标准的定义，`transfer` 函数有一个返回值，来返回 token 是否转移成功。判断该返回值，若为 false，则需要 revert。同时，你最好在调用后，手动检查余额变动。
+A：三点：
 
-> [!NOTE]
-> **2026 补充**：有些主流代币（比如 USDT）的 `transfer` **不返回 bool**，直接按接口声明解码会 revert。统一用 OpenZeppelin 的 `SafeERC20`（`safeTransfer` / `safeTransferFrom`）。转账时会扣手续费的代币要以余额差为准，"手动检查余额变动"就是为此。
+1. 调用前遵循 Checks-Effects-Interactions 原则。
+2. 不要直接调 `transfer`，用 OpenZeppelin 的 `SafeERC20`（`safeTransfer` / `safeTransferFrom`）。标准规定 `transfer` 返回 bool，失败要 revert；但有些主流代币（比如 USDT）的 `transfer` 根本不返回值，直接按接口声明解码会 revert，还有的代币失败时返回 `false` 而不是 revert。`SafeERC20` 把这几种情况统一处理了。
+3. 对转账时会扣手续费、或余额会自动变化的代币，入账金额以转账前后的余额差为准，不要相信参数里的 `amount`。
 
 **Q：你对 ERC20 的一些扩展了解多少？**
 
@@ -296,10 +301,9 @@ A（补）：让签名的内容**结构化、对人可读**，钱包会把字段
 
 **Q：你有使用过哪些 Solidity 开发框架？你一般使用什么框架，为什么？（它们的优点与缺点？）**
 
-A：主要使用的框架是 Truffle 与 Hardhat。Truffle 的 console 让你更容易与合约交互，Boxes 生态有助于快速构建 DApp，是**快速开发 DApp 的不错选择**。Hardhat 有丰富的插件体系、更好的类型支持（TypeScript），**更适合专业人士使用**。小型的合约项目，我一般使用 Truffle，更复杂的项目，优先选用 Hardhat。
+A：主要用 **Foundry**：测试直接用 Solidity 写，不用在两种语言间切换；编译和测试都很快；自带 fuzz / invariant 测试，`cast`、`anvil` 覆盖了日常调链和本地节点的需求。缺点是写复杂的部署脚本、和前端共享类型时不如 TypeScript 方便。
 
-> [!NOTE]
-> **2026 更新**：Truffle 已于 2023 年停止维护。现在的主流是 **Foundry**：用 Solidity 写测试，编译和测试都很快，自带 fuzz/invariant 测试和 `cast`/`anvil` 工具链。Hardhat 3 仍适合重度依赖 TypeScript 的项目。见 [工具链](../02-toolchain/README.md)。
+前端或脚本重度依赖 TypeScript 的项目会选 **Hardhat 3**，插件生态更丰富。Truffle 已于 2023 年停止维护，只在维护老项目时会碰到。见 [工具链](../02-toolchain/README.md)。
 
 **Q：当你在 mainnet 使用合约 call （而不是transact）时，发现总是 revert，你确信合约代码没错，那么可能是什么原因导致的以及如何解决？**
 
@@ -315,10 +319,9 @@ A：Chainlink VRF（Verifiable Random Function可验证随机函数）是为智�
 
 **Q：EVM 链的智能合约不能在任意时间或任意条件下触发或执行自己的函数。只有当另一个帐户发起交易（例如用户、oracle或合约）时才会发生状态更改。如何才能做到让智能合约在任意时间或任意条件下触发或执行自己的函数？**
 
-A：直接参见 [Chainlink Keepers](https://docs.chain.link/docs/chainlink-keepers/introduction/) 文档。
+A：合约自己不能"醒来"，总得有人发交易触发。思路是把触发外包出去：合约实现一个"检查是否该执行"和一个"执行"的函数，由链下的服务定期检查，条件满足就发交易调用。
 
-> [!NOTE]
-> **2026 更新**：Chainlink Keepers 已更名为 **Chainlink Automation**。也可以用 Gelato，或者自己跑一个链下 bot 定时发交易。
+现成的服务有 [Chainlink Automation](https://docs.chain.link/chainlink-automation)（原名 Chainlink Keepers）和 Gelato；也可以自己跑一个链下 bot 定时发交易。注意"执行"函数要能被任何人安全调用，或者做好权限控制。
 
 **Q：truffle 出现错误 "Transaction exited with an error (status 0) after consuming all gas" 如何解决？**
 

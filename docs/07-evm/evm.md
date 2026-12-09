@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-25
+status: stable
+description: "EVM 的执行模型：栈、内存、存储与 gas"
+---
+
 # EVM
 
 > 部分内容直接摘抄自 Ethereum 官方文档

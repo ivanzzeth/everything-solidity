@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-26
+status: stable
+description: "NatSpec 注释格式：给合约写机器可读的文档"
+---
+
 # NatSpec 注释
 
 > 本文直接翻译自 [solidity 官方文档](https://docs.soliditylang.org/en/latest/natspec-format.html)，如有不恰当出欢迎指出。

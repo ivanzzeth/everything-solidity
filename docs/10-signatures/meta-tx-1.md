@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2021-11-16
+status: stable
+description: "元交易系列一：什么是元交易"
+---
+
 # 元交易（Metatransaction）系列一，什么是元交易？
 
 ## 引言

@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-13
+status: stable
+description: "合约安全章节索引"
+---
+
 # 怎样让智能合约更安全
 
 注意：除了下面的列表之外，您还可以 [SWC](https://swcregistry.io/)， [在 Guy Lando 的知识列表](https://github.com/guylando/KnowledgeLists/blob/master/EthereumSmartContracts.md) 和 [Consensys GitHub 存储库](https://consensys.github.io/smart-contract-best-practices/) 中找到更多安全建议和最佳实践。

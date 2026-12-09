@@ -1,4 +1,19 @@
+---
+authors: [ivanzzeth]
+created: 2021-11-16
+status: outdated
+description: "元交易系列二：基于 OpenZeppelin v4 的元交易合约实现"
+---
+
 # 元交易（Metatransaction）系列二，元交易合约的实现
+
+> [!WARNING]
+> **本文基于 OpenZeppelin v4.3.2，代码已过时，原理仍然适用。** OpenZeppelin v5（2023）有两处变化会影响照抄：
+> - 删掉了 `SafeMath`：Solidity 0.8 起编译器自带溢出检查，直接写 `a + b` 即可。
+> - 删掉了 `MinimalForwarder`，改用 `ERC2771Forwarder`：请求结构多了 `deadline`，签名改为放在请求体里一起提交，并且会校验目标合约是否信任该 forwarder。
+>
+> 写新项目请直接参考 [ERC2771Forwarder 的文档](https://docs.openzeppelin.com/contracts/5.x/api/metatx)。
+
 
 ## 引言
 [上文](https://blog.csdn.net/shengzang1998/article/details/121251057)中提到，普通的 ETH 交易并不能够做到让用户无需 gas 费，需要交易中嵌套一个交易，即元交易，来实现免 gas 费。
@@ -34,9 +49,6 @@ EIP712 概述了一个编码数据及其结构的方案，该方案允许在签�
 
 ![Sign the typed structured message](https://img-blog.csdnimg.cn/468b7560f44642688a75b1d8750e57c2.png?x-oss-process=image/watermark,type_ZHJvaWRzYW5zZmFsbGJhY2s,shadow_50,text_Q1NETiBA5LiA5YmR5a-S6Zyc,size_20,color_FFFFFF,t_70,g_se,x_16)
 ## 元交易合约的实现
-
-> [!NOTE]
-> **2026 更新**：OpenZeppelin v5（2023）删掉了 `SafeMath`（0.8 起编译器自带溢出检查），也删掉了 `MinimalForwarder`，改用 `ERC2771Forwarder`。下文代码基于 v4，原理不变，照着写新项目时请换成 v5 的 API。
 
 此分析针对 [openzeppelin-contracts v4.3.2 版本](https://github.com/OpenZeppelin/openzeppelin-contracts/tree/v4.3.2)。
 

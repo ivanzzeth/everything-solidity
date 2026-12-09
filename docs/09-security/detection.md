@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-13
+status: stable
+description: "漏洞检测工具与方法"
+---
+
 # 漏洞检测技术
 
 > 文中 [n] 形式的参考文献见 [安全总览 · 参考](./README.md#参考)。

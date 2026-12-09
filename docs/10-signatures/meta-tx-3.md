@@ -1,4 +1,18 @@
+---
+authors: [ivanzzeth]
+created: 2021-11-16
+status: outdated
+description: "元交易系列三：前端如何发起元交易（Truffle + Ropsten）"
+---
+
 # 元交易（Metatransaction）系列三，前端如何发起元交易的代码讲解
+
+> [!WARNING]
+> **本文的工具链已过时，流程仍然适用。** 照着复现需要替换三处：
+> - Truffle 已于 2023 年停止维护，部署改用 Foundry 的 `forge create`（见[工具链](../02-toolchain/README.md)）。
+> - Ropsten 测试网已在 2022 年关闭，改用 Sepolia（chainId 11155111），文中判断 `chainId == 3` 的地方要随之修改。
+> - `MinimalForwarder` 在 OpenZeppelin v5 中已换成 `ERC2771Forwarder`，见[系列二](./meta-tx-2.md)开头的说明。
+
 
 ## 引言
 在[上文](https://blog.csdn.net/shengzang1998/article/details/121263348?spm=1001.2014.3001.5502)末尾，讲到了合约侧如何使用元交易，而对于前端和用户层面如何使用，还未有一个细致的讲解，这部分将是本文的目标。
@@ -7,9 +21,6 @@
 本文内容需要你掌握 `remix` 或 `truffle` 部署智能合约，对前端开发的基础知识（对 HTML、Javascript）有一定了解，了解 Web3.js，了解 Metamask 基本使用。如果你对这些内容还不熟，建议不要过于追求理解本文细节，先了解整体的内容，再自己深入研究你尤其不理解的部分。
 
 ## 部署合约
-
-> [!NOTE]
-> **2026 更新**：文中用到的 Truffle 已停止维护，Ropsten 测试网也已在 2022 年关闭。现在复现可以改用 Foundry（`forge create`）加 Sepolia 测试网；另外 `MinimalForwarder` 在 OpenZeppelin v5 中已改名为 `ERC2771Forwarder`。
 
 在一切开始前，当然是首先得部署智能合约，这包括 MinimalForwarder 合约与我们实现的 NFT 合约。
 

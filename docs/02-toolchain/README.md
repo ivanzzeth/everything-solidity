@@ -1,19 +1,23 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-06
+status: stable
+description: "Foundry / Hardhat / Remix 怎么选，以及用 abigen 生成 Go 绑定"
+---
+
 # 工具链
 
 ## IDE 与开发框架
 
-> [!NOTE]
-> **2026 更新**：下面的对比写于 2022 年。现在的格局是：**Foundry** 是主流（测试用 Solidity 写，速度快，自带 fuzz/invariant 测试、`cast`、`anvil`、`chisel`）；**Hardhat 3** 适合 TypeScript 生态的项目；**Remix** 仍然适合快速验证；**Truffle 已于 2023 年停止维护**。编辑器用 VS Code / Cursor 加 Solidity 插件即可。
+| 工具 | 适合 | 特点 |
+| --- | --- | --- |
+| **Foundry** | 大多数合约项目（主流） | 测试用 Solidity 写，编译和测试都很快；自带 fuzz / invariant 测试，以及 `cast`（命令行调链）、`anvil`（本地节点）、`chisel`（Solidity REPL） |
+| **Hardhat 3** | 重度依赖 TypeScript 的项目 | 插件生态丰富，脚本和测试可以用 TS 写；3.x 起也支持 Solidity 测试 |
+| **Remix** | 快速验证、入门 | 浏览器里直接写、编译、部署，不用装任何东西，对新手最友好 |
 
-### 目前主流的 IDE（2022）
+编辑器用 VS Code 或 Cursor 加 Solidity 插件即可。
 
-- **Remix**
-- **Truffle**
-- **Hardhat**
-
-Remix 没有太多依赖项，适合快速验证原型，**对新手入门非常友好**。Truffle 的 console 让你更容易与合约交互，Boxes 生态有助于快速构建 DApp，是**快速开发 DApp 的不错选择**。Hardhat 有丰富的插件体系、更好的类型支持（TypeScript），**更适合专业人士使用**。
-
-参考：[Hardhat vs Truffle vs Remix - Which is the best for blockchain development?](https://theblockchainguy.dev/hardhat-vs-truffle-vs-remix)
+早年常见的 **Truffle** 已于 2023 年停止维护，老项目里还能见到 `truffle-config.js`，新项目不要再用。
 
 ## 用 solc + abigen 生成 Go 绑定
 
@@ -76,5 +80,15 @@ abigen --abi=Storage.abi --pkg=Storage --out=Storage.go
 abigen --bin=Storage.bin --abi=Storage.abi --pkg=example --out=Storage.go
 ```
 
-> [!NOTE]
-> **2026 补充**：在 Foundry 项目里不用单独装 solc。`forge build` 会产出 `out/Storage.sol/Storage.json`，用 `jq '.abi' …` 和 `jq -r '.bytecode.object' …` 拆出 abi 和 bin，再交给 abigen 即可。另外 `forge bind` 能直接生成 Rust 绑定。
+### 在 Foundry 项目里生成
+
+Foundry 项目不用单独装 solc。`forge build` 会产出 `out/Storage.sol/Storage.json`，从里面拆出 abi 和 bin，再交给 abigen：
+
+```bash
+forge build
+jq '.abi' out/Storage.sol/Storage.json > Storage.abi
+jq -r '.bytecode.object' out/Storage.sol/Storage.json > Storage.bin
+abigen --bin=Storage.bin --abi=Storage.abi --pkg=storage --out=Storage.go
+```
+
+需要 Rust 绑定的话，`forge bind` 可以直接生成。

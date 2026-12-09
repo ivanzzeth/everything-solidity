@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2021-11-16
+status: stable
+description: "签名与元交易章节索引"
+---
+
 # 签名与元交易
 
 | 篇 | 讲什么 |

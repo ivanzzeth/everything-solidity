@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2021-11-16
+status: stable
+description: "ERC-20 同质化代币标准"
+---
+
 # 一文弄懂什么是 ERC20
 
 > 【本文只做技术探讨，谨防数字加密货币炒作风险。】

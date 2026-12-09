@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2021-11-16
+status: stable
+description: "什么是智能合约，以及 2026 年的学习路线"
+---
+
 # 智能合约入门
 
 ## 什么是智能合约

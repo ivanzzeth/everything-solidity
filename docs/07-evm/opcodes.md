@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-25
+status: stable
+description: "EVM 操作码速查"
+---
+
 # 操作码
 
 [a, b, c]，其中 [] 表示栈，a，b，c 表示栈内元素，a 为栈顶元素，c 为栈底元素。

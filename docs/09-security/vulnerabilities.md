@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2022-03-13
+status: stable
+description: "常见合约漏洞：重入、访问控制、随机数、前端运行等"
+---
+
 # 智能合约漏洞清单
 
 > 文中 [n] 形式的参考文献见 [安全总览 · 参考](./README.md#参考)。
@@ -73,11 +80,11 @@ contract Fund {
 }
 ```
 
-为了避免重入攻击，你可以使用三种方式避免：
+避免重入攻击有两种手段，生产代码通常两个一起用：
 
-- 全局重入保护锁（OpenZeppelin 库中有提供）
+- 重入锁：OpenZeppelin 的 `ReentrancyGuard`（`nonReentrant` 修饰符）。
 
-- 检查-效果-交互（Checks-Effects-Interactions） 模式：
+- 检查-效果-交互（Checks-Effects-Interactions）模式：先检查条件，再改状态，最后才调用外部合约：
 
 ```solidity
 // SPDX-License-Identifier: GPL-3.0
@@ -90,16 +97,18 @@ contract Fund {
     function withdraw() public {
         uint share = shares[msg.sender];
         shares[msg.sender] = 0;
-        payable(msg.sender).transfer(share);
+        (bool ok, ) = payable(msg.sender).call{value: share}("");
+        require(ok, "transfer failed");
     }
 }
 ```
 
-请注意，重入攻击不仅会受 Ether transfer 影响，实际任何合约调用都会影响。此外，还需要考虑多合约调用的情况。一个被调用的合约可以修改你所依赖的另一个合约的状态的情况。
+注意这里用 `call` 而不是 `transfer` 转账。`transfer` / `send` 只转发 2300 gas，过去被当成防重入的手段；但 Istanbul 升级（EIP-1884）提高了部分操作码的价格，2300 gas 可能不够合约钱包执行收款逻辑，导致正常用户收不到钱。所以防重入要靠上面两种手段，而不是靠限制 gas。
 
-> [!NOTE]
-> **2026 更新**：上面示例用 `transfer` 转账，现在已经不推荐。Istanbul 升级（EIP-1884）提高了部分操作码的 gas 价格，只转发 2300 gas 可能让正常合约钱包收款失败。现行做法是：用 `call` 转账，同时遵循检查-效果-交互，并加 OpenZeppelin 的 `ReentrancyGuard`；只读重入（read-only reentrancy）和跨合约重入也要考虑。
+请注意，重入攻击不仅会受 Ether transfer 影响，实际任何合约调用都会影响。还要考虑两种更隐蔽的形式：
 
+- **跨合约重入**：被调用的合约回调的是你依赖的另一个合约，那个合约读到了你还没更新完的状态。
+- **只读重入（read-only reentrancy）**：攻击者在你状态更新到一半时调用你的 `view` 函数（比如价格查询），其他依赖这个价格的协议因此读到错误的值。`nonReentrant` 管不住 `view` 函数，需要在 `view` 里也检查锁状态。
 
 ### 拒绝服务攻击（DoS, Denial of Service）
 
@@ -179,11 +188,14 @@ uint denominator = 2;
 
 #### 显式标记 Payable 函数和状态变量
 
-从 Solidity 开始 `0.4.0`，每个接收 Ether 的函数都必须使用 `payable` 修饰符，否则如果交易 `msg.value > 0` 将revert（[强制时除外](https://consensys.github.io/smart-contract-best-practices/recommendations/#remember-that-ether-can-be-forcibly-sent-to-an-account)）。
+从 Solidity `0.4.0` 开始，每个接收 Ether 的函数都必须使用 `payable` 修饰符，否则如果交易 `msg.value > 0` 将 revert。
 
-> [!NOTE]
-> **2026 更新**：Cancun 升级的 EIP-6780 限制了 `selfdestruct`：只有在合约创建的同一笔交易里调用，才会真正删除合约。但它**仍然可以把 ETH 强行转给任意地址**，所以「合约余额只能经由 payable 函数增加」这个假设依旧不成立（Ethernaut 的 Force 关就是这个原理）。
+但这不代表合约余额只能经由 payable 函数增加，有两种方式能[强行转入 ETH](https://docs.soliditylang.org/en/latest/security-considerations.html#sending-and-receiving-ether)：
 
+- 另一个合约 `selfdestruct` 时把余额指向你的地址。Cancun 升级的 EIP-6780 限制了 `selfdestruct`，只有在合约创建的同一笔交易里调用才会真正删除合约，但转出余额这一步仍然照常发生（Ethernaut 的 Force 关就是这个原理）。
+- 把你的地址设为出块奖励或提款的接收地址。
+
+所以不要用 `address(this).balance` 做严格相等判断，要自己记账。
 
 **注意：**可能不明显的事情： `payable` 修饰符仅适用于来自 *外部* 合约的调用。如果我在同一个合约的 Payable 函数中调用了一个非 Payable 函数，这个非 Payable 函数不会失败，尽管 `msg.value` 它仍然被设置。
 
@@ -235,11 +247,9 @@ This vulnerability mainly arises from Solidity. If an external function in a con
 
 函数 `assert` 和 `require` 可用于检查条件，如果条件不满足则抛出异常。
 
-`assert` 函数只能用于测试内部错误和检查不变量，如果条件为false，剩余gas不会退回。 
+`assert` 函数只用于检查内部错误和不变量：正常运行的代码永远不该触发它，一旦触发说明合约有 bug。失败时以 `Panic(uint256)` 错误 revert，剩余 gas 会退回（0.8.0 以前 `assert` 会烧光剩余 gas，老文章里常有这个说法）。
 
-> [!NOTE]
-> **2026 更新**：这条只适用于 0.8.0 以前的版本。从 0.8.0 开始，`assert` 失败会以 `Panic(uint256)` 错误 revert，剩余 gas 会退回。另外，0.8.4 起推荐用自定义错误 `error X(); revert X();` 代替字符串消息，更省 gas。
-
+0.8.4 起推荐用自定义错误代替字符串消息：`error InsufficientBalance(uint256 need, uint256 have);` 配合 `revert InsufficientBalance(...)`，比字符串更省 gas，还能带参数。
 
 应该使用 `require` 函数来确保满足有效条件，例如输入或合约状态变量，或者验证来自外部合约调用的返回值。 
 
@@ -315,19 +325,13 @@ function random(uint Max) constant private returns (uint256 result){
 }
 ```
 
-当合约使用时间戳播种一个随机数时，矿工实际上可以在区块被验证后的 15 秒内发布一个时间戳，从而有效地允许矿工预先计算一个更有利于他们中奖机会的选项。时间戳不是随机的，不应在该上下文中使用。
+时间戳不能当随机数用：它完全可以预测。
 
-> [!NOTE]
-> **2026 更新**：2022 年合并（The Merge）转为 PoS 后，出块时间固定为 12 秒一个 slot，`block.timestamp = genesis + slot × 12`，提议者已经不能自由调整时间戳，下文的「15 秒规则」只是历史背景。不过时间戳仍然完全可以预测，所以绝不能用它当随机数。
+2022 年合并（The Merge）转为 PoS 之后，以太坊主网每 12 秒一个 slot，`block.timestamp = 创世时间 + slot × 12`，出块者已经不能调整时间戳。PoW 时代矿工可以在一定范围内（客户端拒绝超前 15 秒以上的块，即所谓"15 秒规则"）挑选对自己有利的时间戳，那是早年时间戳攻击的来源；在主网上这已经是历史，但很多 L2 和侧链的出块者仍然能在一定范围内决定时间戳，部署到这些链上时要查清规则。
 
+#### 用 block.timestamp 计时，不要用 block.number
 
-#### 15秒规则
-
-[Ethereum 黄皮书](https://ethereum.github.io/yellowpaper/paper.pdf) 没有规定多少块可以随时间漂移的限制，但 [它确实规定](https://ethereum.stackexchange.com/a/5926/46821) 了每个时间戳应该大于其父时间戳。流行的以太坊协议实现 [Geth](https://github.com/ethereum/go-ethereum/blob/4e474c74dc2ac1d26b339c32064d0bac98775e77/consensus/ethash/consensus.go#L45) 和 [Parity](https://github.com/paritytech/parity-ethereum/blob/73db5dda8c0109bb6bc1392624875078f973be14/ethcore/src/verification/verification.rs#L296-L307) 都拒绝未来时间戳超过 15 秒的块。因此，评估时间戳使用的一个好的经验法则是：如果你的时间相关事件的规模可以变化15秒并保持完整性，那么使用 `block.timestamp`。
-
-#### 避免 block.number 用作时间戳
-
-可以使用 `block.number` 属性和 [平均出块时间](https://etherscan.io/chart/blocktime)来估计时间增量，但这不是未来的证据，因为块时间可能会改变（例如 [分叉重组](https://blog.ethereum.org/2015/08/08/chain-reorganisation-depth-expectations/) 和 [难度炸弹](https://github.com/ethereum/EIPs/issues/649)）。在跨越几天的销售中，15 秒规则允许人们获得更可靠的时间估计。
+需要计时（锁仓期、拍卖截止），用 `block.timestamp`。用 `block.number` 乘以平均出块时间估算并不可靠：slot 可能空缺（没出块），出块间隔也会随升级改变；在 L2 上 `block.number` 的含义更是因链而异（比如 Arbitrum 上返回的是近似的 L1 区块号）。
 
 见 [SWC-116](https://swcregistry.io/docs/SWC-116)
 
@@ -722,11 +726,9 @@ contract FakeEOA {
 ```
 
 
-**警告：**这个问题很微妙。如果您的目标是阻止其他合约调用您的合约，那么 `extcodesize` 检查可能就足够了。另一种方法是检查 的值 `(tx.origin == msg.sender)`，尽管这也 [有缺点](https://consensys.github.io/smart-contract-best-practices/recommendations/#avoid-using-txorigin)。
+另一种常见做法是检查 `tx.origin == msg.sender`，它能挡住构造函数绕过，但同样[有缺点](https://docs.soliditylang.org/en/latest/security-considerations.html#tx-origin)。
 
-> [!NOTE]
-> **2026 更新**：Pectra 升级（2025 年 5 月）的 EIP-7702 允许 EOA 设置委托代码，这类 EOA 的 `extcodesize` 大于 0，`tx.origin == msg.sender` 这类判断也不再可靠。「判断调用方是不是 EOA」这条思路基本可以放弃了。
-
+而且 Pectra 升级（2025 年 5 月）的 EIP-7702 让 EOA 可以设置委托代码：这类 EOA 的 `extcodesize` 大于 0，同时又能用自己的私钥发交易。"调用方是不是合约"已经不再是一个能可靠判断、也不该依赖的属性。合约的安全性不要建立在"只有人能调用我"之上，按任何调用方都可能是合约来设计。
 
 
 #### front-running
@@ -770,11 +772,9 @@ Ethereum. Attackers can easily predict the random number generated by an algorit
 
 *Fix Scheme*. Use a commitment scheme that is carried out in two phases: (I) the commit phase, during which a random number for the answer is chosen and specifified; in this phase, the answer is quite unpredictable; and (II) the reveal phase during which the answer is revealed and verifified; in this phase, the answer becomes a determined value[3].
 
-目前比较成熟的方案是使用 Oracle 获取随机数。
+合并后，链上唯一的原生随机源是 `block.prevrandao`（EIP-4399，原来的 `block.difficulty`）。它比时间戳好一些，但同一区块内的所有人都能读到相同的值，而且提议者能通过放弃出块来施加 1 bit 的偏置。
 
-> [!NOTE]
-> **2026 更新**：合并后 `block.difficulty` 改名为 `block.prevrandao`（EIP-4399）。它依然可以被预测，而且提议者能通过放弃出块来施加 1 bit 的偏置。高价值场景请用 Chainlink VRF 这类可验证随机数，或者 commit-reveal 方案。
-
+高价值场景请用可验证随机数（VRF，比如 Chainlink VRF），或者上面的 commit-reveal 方案。
 
 
 ## 对密码学的误解

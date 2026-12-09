@@ -1,3 +1,10 @@
+---
+authors: [ivanzzeth]
+created: 2021-06-05
+status: stable
+description: "代币标准章节索引与常用 ERC 清单"
+---
+
 # 代币标准与常用 ERC
 
 | 篇 | 讲什么 |

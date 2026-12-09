@@ -1,12 +1,22 @@
+---
+authors: [ivanzzeth]
+created: 2023-10-20
+status: stable
+description: "ecrecover 的原理与安全用法"
+---
+
 # Cryptography
 
 ## Ecrecover
 
 ### Convert signature bytes to (r, s, v)
 
-> [!NOTE]
-> **2026 更新**：生产环境别直接用裸 `ecrecover`。它不检查签名延展性（s 必须落在曲线阶的下半区），签名无效时返回 `address(0)` 也不会 revert。请用 OpenZeppelin 的 `ECDSA.recover`（会做这两项检查）；如果签名方可能是合约钱包，用 `SignatureChecker`（支持 EIP-1271）。
+下面的代码演示 `ecrecover` 的原理。生产环境不要直接用裸 `ecrecover`，它有两个坑：
 
+- **不检查签名延展性**：对同一条消息，`(r, s)` 和 `(r, n - s)` 都是有效签名（`n` 是曲线的阶）。如果合约用签名本身去重，攻击者可以换一个 `s` 重放。正确做法是要求 `s` 落在下半区。
+- **无效签名不会 revert**：它返回 `address(0)`，如果拿来和一个未初始化的地址比较，就会误判为验证通过。
+
+请用 OpenZeppelin 的 `ECDSA.recover`，它会做这两项检查；如果签名方可能是合约钱包（Safe、EIP-7702 账户等），用 `SignatureChecker`，它额外支持 EIP-1271。
 
 ```solidity
 // Input: 0x4fde044566e1288a60cebbc94458b2da86940d78ea2a92a993232726fb2ce78f797aef5eb003a2ca56ffec9e9cefe28f5666c352da36306c8ab807ac02d2f2441c
