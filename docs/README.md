@@ -2,7 +2,7 @@
 authors: [ivanzzeth]
 created: 2021-06-05
 status: stable
-description: "Solidity 知识库的阅读索引：12 章从入门到面试"
+description: "Solidity 知识库的阅读索引：13 章从入门到面试"
 ---
 
 # Solidity 知识库 · 复习目录
@@ -23,6 +23,7 @@ description: "Solidity 知识库的阅读索引：12 章从入门到面试"
 | 10 | [签名与元交易](./10-signatures/README.md) | ecrecover、EIP-712、ERC-2771 元交易三部曲 |
 | 11 | [代币标准](./11-token-standards/README.md) | ERC-20 / 721 / 1155 与常用 ERC 清单 |
 | 12 | [面试题](./12-interview/README.md) | 智能合约开发、测试、部署、优化、安全、标准 |
+| 13 | [预测市场合约原理](./13-prediction-market/README.md) | ConditionalTokens、CTFExchange、NegRisk、UMA 适配器与 Foundry 实测 |
 
 ## 阅读约定
 
