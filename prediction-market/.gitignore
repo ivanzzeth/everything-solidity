@@ -1,0 +1,3 @@
+scripts/node_modules/
+# Opinion 版(BNB 主网)CTF 的 artifact:源码在仓库之外,按需本地生成,见 README
+artifacts/ctf/ConditionalTokensOpinion.json

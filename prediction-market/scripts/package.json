@@ -1,0 +1,10 @@
+{
+  "name": "prediction-market-lab-scripts",
+  "private": true,
+  "description": "把 0.5.x 的 Gnosis ConditionalTokens 编译成 Foundry 风格 artifact 的脚本依赖",
+  "type": "module",
+  "dependencies": {
+    "openzeppelin-solidity": "2.3.0",
+    "solc": "0.5.10"
+  }
+}

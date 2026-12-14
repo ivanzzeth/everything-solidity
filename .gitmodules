@@ -1,0 +1,24 @@
+[submodule "prediction-market/lib/forge-std"]
+	path = prediction-market/lib/forge-std
+	url = https://github.com/foundry-rs/forge-std
+[submodule "prediction-market/lib/ctf-exchange"]
+	path = prediction-market/lib/ctf-exchange
+	url = https://github.com/Polymarket/ctf-exchange
+[submodule "prediction-market/lib/neg-risk-ctf-adapter"]
+	path = prediction-market/lib/neg-risk-ctf-adapter
+	url = https://github.com/Polymarket/neg-risk-ctf-adapter
+[submodule "prediction-market/lib/conditional-tokens-contracts"]
+	path = prediction-market/lib/conditional-tokens-contracts
+	url = https://github.com/gnosis/conditional-tokens-contracts
+[submodule "prediction-market/lib/solmate"]
+	path = prediction-market/lib/solmate
+	url = https://github.com/transmissions11/solmate
+[submodule "prediction-market/lib/solady"]
+	path = prediction-market/lib/solady
+	url = https://github.com/vectorized/solady
+[submodule "prediction-market/lib/openzeppelin-contracts"]
+	path = prediction-market/lib/openzeppelin-contracts
+	url = https://github.com/openzeppelin/openzeppelin-contracts
+[submodule "prediction-market/lib/exchange-fee-module"]
+	path = prediction-market/lib/exchange-fee-module
+	url = https://github.com/Polymarket/exchange-fee-module

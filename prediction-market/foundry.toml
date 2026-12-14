@@ -1,0 +1,20 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = ["lib"]
+# 不写 solc 字段 => 按各文件 pragma 自动选编译器(CTFExchange 固定 0.8.15、NegRisk 固定 0.8.19,
+# 本机没有这两个版本时 forge 会经 svm 自动下载原生 arm64 版)
+auto_detect_solc = true
+optimizer = true
+optimizer_runs = 200
+# vm.deployCode 读取预编译的 0.5.x CTF artifact(见 scripts/build-ctf.mjs)
+fs_permissions = [{ access = "read", path = "./artifacts" }]
+# 官方源码里有若干 0.8.x 的告警(未使用变量等),不影响结论
+ignored_error_codes = [2519, 5574]
+
+[fmt]
+line_length = 120
+
+[lint]
+lint_on_build = false
