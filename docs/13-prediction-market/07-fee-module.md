@@ -223,9 +223,22 @@ SELL 200bps 价 0.05/0.25/0.50/0.75/0.95: 费 0.1 / 0.5 / 1.0 / 0.5 / 0.1
 <details>
 <summary>Opinion 链上 FeeManager:和 Polymarket 公式差在哪(据链上已验证源码)</summary>
 
-Opinion 在 BNB Chain 上部署了一个独立的 `CTFExchangeFeeManager`,源码已在区块浏览器验证(合约地址以 `0xC9063D…` 开头)。它和上面讲的 Polymarket 方案是**同一个问题的两种解法**:Polymarket 让订单签一个费率上限、运营方事后退款;Opinion 把费率配置、折扣、返佣都放在链上合约里,估算和结算用同一套公式。
+Opinion 在 BNB Chain 上部署了一个独立的 `CTFExchangeFeeManager`,源码已在区块浏览器验证(合约地址以 `0xC9063D…` 开头)。它和上面讲的 Polymarket 方案是**同一个问题的两种解法**:Polymarket 让订单签一个费率上限、运营方事后退款;Opinion 把费率配置、折扣、返佣都放在链上合约里。
 
-> 范围说明:下面只依据这份**已验证的链上源码**。本仓的 Foundry 工程没有收录它,所以本节的数字是对公式的**手算**(已用脚本复算),没有在 Opinion 合约上跑过。
+> 范围说明:下面只依据这份**已验证的链上源码**。本仓的 Foundry 工程没有收录它,所以本节的数字是**手算**(已用脚本复算),没有在 Opinion 合约上跑过。
+
+**先认识这些名字**(后面的公式和代码里都会出现,先弄清它们是什么):
+
+| 名字 | 是什么 | 例子 |
+|---|---|---|
+| `feeRateBps` | 费率。bps(basis points,基点)是"万分之一":1 bps = 0.01%。 | 200 bps = 2% |
+| `BPS_DIVISOR` | 常数 10000,把"基点"换成"比例":`200 ÷ 10000 = 0.02` | 10000 |
+| `price` | 价格,0 到 1 之间,表示"一份头寸值多少钱"。合约里用整数,放大了 `10^18` 倍存储。 | 0.4 存成 `4×10^17` |
+| `ONE` | 常数 `10^18`,就是上面的放大倍数,代表"1.0"。 | `10^18` |
+| `outcomeTokens` | 这笔成交的**份数**(头寸数量)。链上用最小单位整数,USDC 是 6 位小数,所以 100 份 = `100,000,000`。 | 100 份 |
+| `makerAmount` / `takerAmount` | 订单里"我付出多少"和"我想得到多少"(见 [04 章](04-ctf-exchange.md))。价格就是这两个数的比值。 | 付 40 USDC 得 100 份 |
+| `tokenId` | 一种头寸(比如某市场的 YES)的编号。 | |
+| `minFee` / `minFeeAmount` | 最低费用:折扣打到再低,也至少收这么多。 | |
 
 **1. 费率公式不同**
 
@@ -235,9 +248,25 @@ Polymarket 的 `calculateFee` 买卖两边公式不同(买单收代币、卖单�
 fee = feeRateBps * price * (ONE - price) * outcomeTokens / (BPS_DIVISOR * ONE * ONE);
 ```
 
-即 `费 = 费率 × p × (1−p) × 份数`。它在 p=0.5 时最大,向 0 和 1 两端平滑降到 0。Polymarket 用的是 `min(p, 1−p)`,两端是折线,峰值在 0.5。
+**一个符号一个符号看**:
 
-带数字走一遍(费率 200 bps,100 份):
+- `price` 是放大后的价格,所以它等于 `p × ONE`(`p` 是真实价格,比如 0.4)。
+- `ONE - price` 就是 `(1 − p) × ONE`,也就是"另一边的价格"(YES 值 0.4,NO 就值 0.6)。
+- 两者相乘:`price × (ONE − price) = p × (1−p) × ONE²`。多出来的 `ONE²` 是放大带来的,所以分母里要除掉 `ONE × ONE`。
+- 分母里的 `BPS_DIVISOR` 把"基点"换成比例(`200 → 0.02`)。
+- 乘 `outcomeTokens` 是因为费用和成交份数成正比。
+
+去掉所有放大倍数,公式就是人话版:**费 = 费率 × p × (1−p) × 份数**。它在 p = 0.5 时最大,往 0 和 1 两端平滑降到 0。Polymarket 用的是 `min(p, 1−p)`,两端是折线,同样在 0.5 达到峰值。
+
+**带数字走一遍整数运算**(费率 200 bps,价格 0.4,成交 100 份):
+
+1. 价格怎么来:订单"付 40 USDC 得 100 份",`price = makerAmount × ONE ÷ takerAmount = 40,000,000 × 10^18 ÷ 100,000,000 = 4×10^17`,即 0.4。
+2. `ONE − price = 6×10^17`。
+3. 分子:`200 × 4×10^17 × 6×10^17 × 100,000,000 = 4.8×10^39`。
+4. 分母:`10000 × 10^18 × 10^18 = 10^40`。
+5. 结果 `4.8×10^39 ÷ 10^40 = 0.48`,按最小单位就是整数 `480,000`,即 **0.48 份(抵押品口径 0.48 USDC)**。
+
+和 Polymarket 卖单公式 `费率 × min(p,1−p) × 份数` 对比(都是 200 bps、100 份):
 
 | 价格 p | Opinion `r·p·(1−p)·t` | Polymarket 卖单 `r·min(p,1−p)·t` |
 |---|---|---|
@@ -246,23 +275,39 @@ fee = feeRateBps * price * (ONE - price) * outcomeTokens / (BPS_DIVISOR * ONE * 
 | 0.2 | 0.32 | 0.4 |
 | 0.9 | 0.18 | 0.2 |
 
-两列的量纲都按"每 100 份"口算,只能比形状,别直接比绝对值:Polymarket 买单收的是代币,Opinion 按抵押品口径估算。
-
 **2. 只对"收到抵押品"的一方收费**
 
-`_estimateMakerFeeWithCollateral` 先判断这位 maker 收到的是什么:收到抵押品才按 maker 费率收费;收到条件代币则费用为 0(源码注释:`Maker receives conditional tokens - no fee`)。也就是说费用总是从抵押品这一侧扣,不再出现 Polymarket 那种"买单扣代币"的口径。
+买卖双方里,有的人成交后拿到的是**抵押品**(USDC,卖出头寸的人),有的人拿到的是**头寸**(买入的人)。`_estimateMakerFeeWithCollateral` 先判断这位 maker 收到的是什么:收到抵押品才按 maker 费率收费;收到头寸则费用为 0(源码注释:`Maker receives conditional tokens - no fee`)。也就是说费用总是从抵押品这一侧扣,不再出现 Polymarket 那种"买单扣代币"的口径。
 
-**3. 折扣与返佣是链上规则**
+**3. 折扣与返佣:先后顺序很重要**
 
-`computeFees` 的顺序是:先应用运营方给的折扣,再叠加用户等级折扣和推荐折扣,最后套最低费用保护(`finalFee = discounted < minFee ? minFee : discounted`)。推荐人返佣按"折扣后、套最低费用之前"的金额计算。
+`computeFees(user, baseFee, minFee, adminDiscountBps)` 里,`baseFee` 是上面算出来的"折扣前的基础费",`adminDiscountBps` 是运营方临时给的折扣(单位同样是基点)。它分三步:
+
+1. 先打运营方折扣:`baseFee × (10000 − adminDiscountBps) ÷ 10000`。
+2. 再依次叠加**用户等级折扣**和**推荐折扣**(推荐折扣来自"这个用户被某个推荐人拉来"),每次都是"乘以 `(10000 − 折扣bps) ÷ 10000`"。
+3. 最后套最低费用保护:`finalFee = 折后金额 < minFee ? minFee : 折后金额`。
+
+**推荐人返佣**(`rebate`)按"折扣后、套最低费用之前"的金额算,返佣率同样用基点表示。
+
+带数字走一遍(基础费 0.48,运营方折扣 0,等级折扣 10%,推荐折扣 5%,返佣率 20%,最低费用 0.5):
+
+| 步骤 | 计算 | 结果(最小单位 → 实际) |
+|---|---|---|
+| 基础费 | 上面算的 | 480,000 → 0.48 |
+| 等级折扣 10% | `480,000 × 9000 ÷ 10000` | 432,000 → 0.432 |
+| 推荐折扣 5% | `432,000 × 9500 ÷ 10000` | 410,400 → 0.4104 |
+| 最低费用保护 | `0.4104 < 0.5`,取最低费用 | **最终费用 0.5** |
+| 推荐人返佣 | `410,400 × 2000 ÷ 10000`(用套最低费用**之前**的 0.4104) | 82,080 → 0.08208 |
+
+注意最后两行:用户实际付 0.5,返佣却只按 0.4104 算,所以"最低费用"这部分差额(0.0896)平台自己留下,不进返佣。
 
 **4. 费率上限从 10% 放宽到 40%**
 
-Polymarket 的 `MAX_FEE_RATE_BIPS = 1000`(10%);Opinion 的同名常量是 `4000`(40%)。`updateFeeRateSettings` 会拒绝超过这个上限的 maker / taker 费率。
+Polymarket 的 `MAX_FEE_RATE_BIPS = 1000`(1000 bps = 10%);Opinion 的同名常量是 `4000`(40%)。`updateFeeRateSettings` 会拒绝超过这个上限的 maker / taker 费率。
 
 **5. 按 tokenId 配置**
 
-费率存在 `feeRateSettings[tokenId]` 里,结构是 `{makerFeeRateBps, takerFeeRateBps, enabled, minFeeAmount}`。开启后用配置值估算,未开启则沿用订单里签的 `feeRateBps`。
+费率存在 `feeRateSettings[tokenId]` 里。这是一张"键 → 值"的表,键是头寸编号,值是一个结构 `{makerFeeRateBps, takerFeeRateBps, enabled, minFeeAmount}`:maker 费率、taker 费率、这项配置是否启用、最低费用。`enabled` 为真时用配置值估算;为假则沿用订单里签的 `feeRateBps`。
 
 **读法提醒**:这是一份"链上费用估算 + 折扣"合约,它怎么接进撮合结算的完整路径(Exchange 主合约如何调用它)不在这份源码里,本节不展开。
 

@@ -751,6 +751,21 @@ for nm, side, mk, tk, toks in [("买 100 A @0.50", BUY, 50, 100, 100), ("卖 100
 
 > 范围说明:Opinion 的 Exchange 主合约源码,我没有找到可以逐行引用的公开版本,所以这里**不做源码逐行对比**。下面只写三类公开资料能确认的事:链上已验证合约的片段、两家审计机构的公开报告里写明的事实。凡是推断,都标了"推断"。
 
+**先认识这些名字**(本节的表格里反复出现):
+
+| 名字 | 是什么 |
+|---|---|
+| operator(运营方) | 链下撮合引擎对应的链上账户。只有它能调用 `matchOrders`,把撮合好的订单提交上链结算。 |
+| maker / taker | 订单的两方。maker 是先挂在订单簿上等人来吃的一方,taker 是后来主动吃单的一方。 |
+| `matchOrders` / `fillOrder` | 前者:operator 把一张 taker 订单和若干 maker 订单撮合并结算。后者:早期版本里"某个人直接对着一张订单成交"的入口,后来被删除。 |
+| `makerAmount` / `takerAmount` | 订单里"我最多付出多少"和"我至少要得到多少",两者的比值决定价格。 |
+| `nonce` | 一个计数器。订单里签着一个 nonce;用户可以调 `incrementNonce()` 把自己的计数器加 1,这样所有旧 nonce 的订单就同时作废(相当于"一键撤掉全部挂单")。 |
+| 回滚(revert) | 交易整体作废,链上状态恢复成没发生过(只花掉 gas)。 |
+| 向下取整 | 整数除法会丢掉小数部分,比如 `7 ÷ 2 = 3`。链上没有小数,所以到处都是这种取整。 |
+| `SignatureType` | 订单签名的类型:`EOA`(普通钱包私钥直接签)、`PROXY` / `SAFE`(用户的钱包是代理合约或 Gnosis Safe,由其拥有者签)、`1271`(合约钱包自己验签)。详见 [05 章](05-signatures-safe.md)。 |
+| `ORDER_TYPEHASH` | EIP-712 签名里,订单"字段清单"的哈希。清单里写了哪些字段,签名就覆盖哪些字段。 |
+| diff 审计 | 审计方不审整个项目,只审"和上游版本相比改动了的部分"。 |
+
 **起点是 Polymarket `ctf-exchange` 的哪个版本**
 
 Zellic 2024 年 10 月的报告写明,这是一次 **diff 审计**:把 Opinion 的 `ctf-exchange` 和 Polymarket `ctf-exchange` 的 `2745c30` 提交对照。`2745c30` 就是上文版本提醒里说的"还没有 `POLY_1271` 的那一版"。
@@ -768,6 +783,14 @@ Zellic 2024 年 10 月的报告写明,这是一次 **diff 审计**:把 Opinion �
 | ScaleBit 2025-10 | TRA-2(Medium) | `taking` 按合约余额回填,maker 订单数组不完整时成交价失真 | 已修 |
 | ScaleBit 2025-10 | TRA-3(Medium) | `_validateTaker` 拿 `msg.sender`(此处是 operator)比对 taker,校验对象错位 | 已修 |
 | ScaleBit 2025-10 | TRA-4(Minor) | `_executeMatch` 没校验 `makerOrders` 与 `makerFillAmounts` 长度一致 | 已修 |
+
+**TRA-1 带数字走一遍**(这是最容易看不懂的一条):订单是"卖 1 个 18 位小数的代币(`makerAmount = 10^18`),换 3000 USDC(`takerAmount = 3000 × 10^6`,USDC 是 6 位小数)"。成交时,卖家实际交出 `making` 个最小单位,应收 `taking = making × takerAmount ÷ makerAmount`。
+
+如果有人只成交极小的一笔,`making = 333,333,333`(约 3.3 亿个最小单位,远小于 1 个代币):
+
+`taking = 333,333,333 × 3,000,000,000 ÷ 10^18 = 0.999999999`,**向下取整成 0**。
+
+也就是说卖家交出了 333,333,333 个最小单位的代币,一分钱也没收到;攻击者重复这样的小额成交,就能把挂单的代币一点点榨干。修复是直接删掉 `fillOrder` 入口(审计报告原话:"客户已移除 `fillOrder` 函数"),此后只剩 operator 调用的 `matchOrders`。
 
 从这张表能看到一个规律:**`fillOrder`(用户直接对 operator 成交)被删掉后,整个 Exchange 只剩"operator 调 `matchOrders`"这一个入口**。上文第一节讲的"订单是签名、成交才上链"的信任模型,在这个版本里更集中地落在 operator 身上。
 

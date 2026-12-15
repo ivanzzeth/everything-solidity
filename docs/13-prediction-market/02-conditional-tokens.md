@@ -532,15 +532,29 @@ Opinion(BNB Chain 上的预测市场)部署的 ConditionalTokens 是 Gnosis 原�
 
 **相同的部分**:`conditionId` / `collectionId` / `positionId` 的计算(同一组输入得到同一个 positionId,嵌套也一样)、`split` / `merge` / `report` / `redeem` 的行为(用标准的、返回 `bool` 的 USDC)、各处 revert 的文案。也就是说,本章前面讲的 ID 公式和资金流向,对 Opinion 版同样成立。
 
+**先认识这些名字**(下面的代码里都会出现):
+
+| 名字 | 是什么 | 例子 |
+|---|---|---|
+| 抵押品(`collateralToken`) | 拿来"拆"成结果代币的那种钱,是一个 ERC20 代币合约的地址。 | USDC |
+| 条件(condition)与 `conditionId` | 一个"问题"在合约里的编号,由三个值算出来:`oracle`(谁来报结果)、`questionId`(问题编号)、`outcomeSlotCount`(有几个结果,是非题是 2)。前面第 2 节讲过。 | "BTC 年底破 10 万吗" |
+| 头寸(position)与 `positionId` | 一种结果代币,比如"这个问题的 Yes"。它的编号由**抵押品地址 + 条件 + 哪个结果**一起算出来,所以换一种抵押品,同一个条件的 Yes 就是另一个编号。 | |
+| `split` / `merge` / `redeem` | 拆分:1 份抵押品 → 一套 Yes + No;合并:一套 Yes + No → 1 份抵押品;赎回:结算后拿赢的头寸换抵押品。 | |
+| `mapping(A => B)` | Solidity 里的"表":用 A 当键,查出对应的 B。 | 编号 → 地址 |
+| `require(条件, "提示")` | 检查:条件不成立就让整笔交易**回滚**(revert,所有改动作废),并给出提示。 | |
+| 回滚(revert) | 交易整体作废,链上状态恢复成没发生过(只花掉 gas)。 | |
+
 **改了什么**:把 Opinion 版的已验证源码和 Gnosis 原版逐行对比,**改动很小,可以归成四类**(下面的行号是 Opinion 版源码里的真实行号):
 
-① 新增一个映射,记录"每个条件绑定的抵押品":
+① 新增一个"表",记录**每个条件绑定的抵押品**:
 
 ```solidity start=65
 mapping(bytes32 => address) public conditionCollateral;
 ```
 
-② `prepareCondition` 多了第四个参数,并在 prepare 时写入绑定:
+逐个看:`mapping(bytes32 => address)` 是"键是 32 字节的编号(`conditionId`),值是一个地址(抵押品的合约地址)"的表;`public` 让外部可以直接查询;`conditionCollateral` 是它的名字。换成人话,就是一本登记簿,每行写着"条件 0xabc… 只许用 USDC"。
+
+② `prepareCondition`(登记一个新问题)多了第四个参数,并在登记时写进上面那张表:
 
 ```solidity start=71
 function prepareCondition(address oracle, bytes32 questionId, uint outcomeSlotCount, IERC20 collateralToken) external {
@@ -549,19 +563,32 @@ function prepareCondition(address oracle, bytes32 questionId, uint outcomeSlotCo
 conditionCollateral[conditionId] = address(collateralToken);
 ```
 
-③ `splitPosition`、`mergePositions`、`redeemPositions` 三个函数开头各加一行检查,抵押品必须和绑定的一致(三处的代码一模一样,行号分别是 `:122`、`:183`、`:232`):
+前三个参数(`oracle`、`questionId`、`outcomeSlotCount`)和原版一样,用来算出 `conditionId`;**第四个 `collateralToken` 是新增的**,就是"这个问题只许用哪种钱"。第二段代码把它写进登记簿:`conditionCollateral[conditionId]` 取出这个条件的那一格,赋值为抵押品地址。
+
+③ `splitPosition`、`mergePositions`、`redeemPositions` 三个函数开头各加一行检查(三处代码一模一样,行号分别是 `:122`、`:183`、`:232`):
 
 ```solidity start=122
 require(conditionCollateral[conditionId] == address(collateralToken), "collateral token mismatch");
 ```
 
-④ `splitPosition` 收取抵押品时,把原版的 `require(collateralToken.transferFrom(...))` 换成了 `SafeTransferLib.safeTransferFrom`:
+意思是:**调用者这次传进来的抵押品,必须等于登记簿里记的那个**;不一样就回滚,提示 `collateral token mismatch`(抵押品不匹配)。
+
+④ `splitPosition` 收取抵押品的那一步换了写法。原版是 `require(collateralToken.transferFrom(...))`,Opinion 版换成:
 
 ```solidity start=143
 SafeTransferLib.safeTransferFrom(ERC20(address(collateralToken)), msg.sender, address(this), amount);
 ```
 
-此外只有文件头的 pragma(`^0.5.1` 放宽为 `>=0.5.1`)、许可证声明和两行 `import`;其余(ID 计算、burn / mint 顺序、`reportPayouts`、赎回算术)与原版逐行相同。
+这里:`transferFrom` 是"把代币从调用者账户转进合约"(调用者要先授权);`msg.sender` 是调用者,`address(this)` 是本合约,`amount` 是数量。**为什么换写法**:ERC20 标准要求 `transfer` / `transferFrom` 返回一个 `true / false`,原版 `require(...)` 就是拿这个返回值做检查。但有些代币(USDT 就是)根本不返回值,原版读不到返回值就当失败。`SafeTransferLib` 是一个"兼容两种写法"的转账工具库:不返回值也算成功,只有真失败才回滚。
+
+此外只有文件头的 pragma(`^0.5.1` 放宽为 `>=0.5.1`,即允许更多版本的编译器)、许可证声明和两行 `import`;其余(ID 计算、burn / mint 顺序、`reportPayouts`、赎回算术)与原版逐行相同。
+
+**带数字走一遍,看"绑定抵押品"防的是什么**:某个市场的条件是 C,正牌抵押品是 USDC。
+
+| 步骤 | 原版 Gnosis | Opinion 版 |
+|---|---|---|
+| 小明用 100 USDC `split` | 得到 100 份"(USDC, C)的 Yes"和 100 份 No | 同左 |
+| 坏人用 100 个一文不值的 JUNK 代币 `split` 同一个条件 C | **成功**:得到 100 份"(JUNK, C)的 Yes"和 No。编号不同,但对只认条件 C 的界面来说看起来一样 | **回滚**,`collateral token mismatch`:登记簿里 C 只许 USDC |
 
 **为什么这么改**:源码里**没有任何注释**,我也没有找到 Opinion 的公开说明,所以下面是依据代码行为做的**推断**,不是官方解释。
 
