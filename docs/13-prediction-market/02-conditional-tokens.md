@@ -583,6 +583,21 @@ SafeTransferLib.safeTransferFrom(ERC20(address(collateralToken)), msg.sender, ad
 
 此外只有文件头的 pragma(`^0.5.1` 放宽为 `>=0.5.1`,即允许更多版本的编译器)、许可证声明和两行 `import`;其余(ID 计算、burn / mint 顺序、`reportPayouts`、赎回算术)与原版逐行相同。
 
+**先看图:有绑定和没绑定的区别**
+
+```mermaid
+flowchart LR
+  subgraph orig["原版 Gnosis:不绑定抵押品"]
+    O1["条件 C"] --> O2["USDC 拆出一套 Yes/No"]
+    O1 --> O3["JUNK 拆出另一套 Yes/No"]
+  end
+  subgraph op["Opinion 版:登记簿绑定"]
+    P0["登记簿:C 只许 USDC"] --> P1["条件 C"]
+    P1 --> P2["USDC 拆出 Yes/No 通过"]
+    P1 --> P3["JUNK 拆分直接回滚"]
+  end
+```
+
 **带数字走一遍,看"绑定抵押品"防的是什么**:某个市场的条件是 C,正牌抵押品是 USDC。
 
 | 步骤 | 原版 Gnosis | Opinion 版 |

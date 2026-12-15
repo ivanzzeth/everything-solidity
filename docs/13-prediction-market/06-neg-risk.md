@@ -333,7 +333,36 @@ flowchart TD
 
 > 实测：everything-solidity/prediction-market/test/NegRisk.t.sol::test_convert_fee_100bips（用户 99 USDC + 99 YES(C)，Vault 1 USDC + 1 YES(C)）与 test_convert_fee_roundsDown（amount=99 个原始单位、feeBips=100 时 fee = floor(99×100/10000) = 0，用户全拿），forge 输出见 [合约实测报告](08-lab-report.md)。
 
-**4.4 偿付为什么不会穿底**（证明放折叠）：
+**4.4 偿付为什么不会穿底**:先看图,严格证明放折叠。
+
+可以把 WCOL 合约想成一个**保险柜**:柜里的真 USDC 记作 `R`(储备)。赢家揭晓后,所有"到期能兑付"的代币(叫活跃代币)会来柜台取钱,它们的份数总和记作 `claims`(索偿)。只要 `R ≥ claims`,谁来都付得起。
+
+三种操作对"柜里的钱"和"要付的钱"的影响:
+
+```mermaid
+flowchart TD
+  subgraph a["split:存 100 USDC"]
+    A1["柜里 R +100"]
+    A2["要付的 claims +100"]
+  end
+  subgraph b["convert 有赢家:换出 m=2 个 NO"]
+    B1["放出 USDC:R -100"]
+    B2["销毁 2 个 NO 又做出 1 个 YES:claims -100"]
+  end
+  subgraph c["convert 无人赢"]
+    C1["放出 USDC:R -100"]
+    C2["销毁的 NO 全活跃:claims -200"]
+  end
+  a --> OK1["R - claims 不变"]
+  b --> OK2["R - claims 不变"]
+  c --> OK3["R - claims 增加 100,只多不少"]
+```
+
+结论只有一句:**存钱时柜里的钱和要付的钱同增;转换时两边同减(有赢家)或要付的钱减得更多(无人赢)**,所以柜里永远够付。"无人赢"那一行多出来的 100,就是 4.2 里永久留在 WCOL 里的 100 USDC。
+
+下面折叠块把每个符号(`R`、`claims`、`w`、`S`、`m`……)定义清楚后,再逐步证明这张图。
+
+
 
 
 </details>
