@@ -27,6 +27,9 @@ forge test -vv 2>/dev/null                           # 2>/dev/null 见「已知�
 | `lib/solady` | `acd959a` | ctf-exchange 依赖(同上) | |
 | `lib/solmate` | `bff24e8` | 三个 Polymarket 仓库依赖 | |
 | `lib/forge-std` | `429be6e`(v1.18.0) | 测试框架 | |
+| `vendor/uma-ctf-adapter` | `8b76cc9` | Polymarket UMA CTF Adapter 源码 + 自带的预编译 UMA OptimisticOracleV2 等 artifact | 0.8.15(固定) |
+
+`uma-ctf-adapter` 放在 `vendor/` 而不是 `lib/`:它内部用 `src/interfaces/...` 这种以工程根为起点的导入,放进 `lib/` 会和 neg-risk 的同名文件互相抢路径。`remappings.txt` 里只为它唯一的一处根路径导入(`IBulletinBoard.sol`)加了一条精确映射。
 
 官方源码的 pragma 都是**精确版本**(0.8.15 / 0.8.19 / 0.8.30),但三者彼此不兼容、不能进同一个编译单元,
 所以 `foundry.toml` 不写 `solc`,让 forge 按文件 pragma 自动选编译器;`remappings.txt` 里用「上下文重映射」
@@ -68,7 +71,8 @@ prediction-market/
 │   ├── Exchange.t.sol          实验 2
 │   ├── NegRisk.t.sol           实验 3(含 NegRiskOperator)
 │   ├── FeeModule.t.sol         实验 4
-│   └── CTFOpinionVariant.t.sol 实验 5
+│   ├── CTFOpinionVariant.t.sol 实验 5
+│   └── UmaAdapter.t.sol        实验 6:UMA 适配器 + 真实 OO
 ├── scripts/build-ctf.mjs       把 0.5.10 CTF 编成 Foundry artifact
 └── artifacts/ctf/ConditionalTokens.json
 ```
@@ -98,6 +102,10 @@ prediction-market/
 | `NegRisk.t.sol::test_convert_table_100usdc` | 06 §4.1 | NO(A)→YES(B)+YES(C) 与 0 USDC;NO(A)+NO(B)→100 USDC+YES(C);三 NO→200 USDC |
 | `test_convert_fee_100bips` | 06 §4.3 | 用户 99/99,Vault 1/1 |
 | `test_convert_fourOutcomes_payoffComparison` | 06 §4.2 | 四种结局的兑付与 WCOL 剩余(无人赢:100 / 0,WCOL 剩 100) |
+| `UmaAdapter.t.sol::test_optimistic_*`、`test_unknown_price_pays5050`、`test_invalidPrice_revertsOnResolve` | 03 | 无争议路径:YES→[1,0]、NO→[0,1]、0.5→[1,1](den=2)、非法价格 revert;提议者拿回保证金+奖励;CTF 赎回还原抵押品 |
+| `test_firstDispute_*`、`test_secondDispute_*`、`test_dvmIgnorePrice_*` | 03 | 首次争议自动 reset(新 requestTimestamp);二次争议只打 refund 标记并进 DVM,奖励停在 adapter、resolve 时还给创建者;DVM 返回 Ignore 价格则再 reset、不结算 |
+| `test_flag_*`、`test_unflag_*`、`test_pause_*`、`test_adminOnly`、`test_adminReset_*` | 03 | flag 后 1 小时安全期内不能手动裁决、非法 payout 被拒;安全期后才不能 unflag;pause 阻断 resolve;管理员专属函数的权限 |
+| `test_initialize_*`、`test_priceDisputed_onlyOptimisticOracle` | 03 | 初始化会 prepareCondition 并向 OO 发请求;不支持的代币、重复初始化 revert;只有 OO 能回调 priceDisputed |
 | `test_convert_N10_*` | 06 §0、§4 | N=10:资金占用、1 个 NO→9 个 YES |
 | `test_ids_marketAndQuestionEncoding`、`test_questionLimit_255` | 06 §3.1 | marketId `0x48a8e31b…e200`、questionId 末字节、burn 地址 `0xa5ef39c3…2966`、上限 255 |
 | `NegRiskOperatorTest` | 06 §3.6 | flag / emergencyResolve 的权限与 `DELAY_PERIOD = 0` |
@@ -111,7 +119,7 @@ prediction-market/
 1. **`forge test` 的 stderr 有噪声**:forge 1.8 内置的 solar 前端不认 solc 的「上下文重映射」,会打印一批
    `error: file src/... not found`(出自 `lib/neg-risk-ctf-adapter` 内部的 `src/...` 引用)。编译与测试本身**不受影响**(退出码 0、全部通过),
    所以建议 `forge test 2>/dev/null`。`foundry.toml` 已关掉 `lint_on_build`。
-2. **没覆盖的**:UMA CTF Adapter(第 03 章);`NegRiskCtfExchange` / `NegRiskFeeModule` 与 Exchange 的联动(neg-risk 仓库 submodule 钉的是更老的
+2. **没覆盖的**:真实 DVM 的投票过程(测试里用可手动设定结果的替身);`NegRiskCtfExchange` / `NegRiskFeeModule` 与 Exchange 的联动(neg-risk 仓库 submodule 钉的是更老的
    `ctf-exchange@2745c30` 与 `exchange-fee-module@9abb8cd`,与本工程固定的版本不同,见 lab-report);ERC-1271 签名;`fillOrder`/`fillOrders`。
 3. **Proxy / Safe 工厂是替身**(`MockFactories.sol`):交易所只用「implementation + 工厂地址」按 CREATE2 公式**推导**钱包地址,从不要求该地址有代码,
    所以测试里推导出的地址无代码,用 `vm.prank` 代它授权。没有使用 Polygon 真实的工厂地址。
@@ -124,6 +132,6 @@ prediction-market/
 ## 校验
 
 ```bash
-forge test 2>/dev/null          # 79 个测试(artifact 齐全时)
+forge test 2>/dev/null          # 95 个测试(artifact 齐全时)
 node scripts/build-ctf.mjs      # 重编 CTF,git diff 应为空(同一 solc 版本下)
 ```

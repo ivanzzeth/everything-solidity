@@ -1,0 +1,26 @@
+{
+  "lib/conditional-tokens-contracts": {
+    "rev": "eeefca66eb46c800a9aaab88db2064a99026fde5"
+  },
+  "lib/ctf-exchange": {
+    "rev": "ed5c7708b7be3aa98bf5f0c6602b57cc498e2ef4"
+  },
+  "lib/exchange-fee-module": {
+    "rev": "1a3c31c48275a9adceb039a05cfcf15aba4629bc"
+  },
+  "lib/forge-std": {
+    "rev": "429be6ed31a005436cf769b5919680a53d3cefac"
+  },
+  "lib/neg-risk-ctf-adapter": {
+    "rev": "f78b35b0863b4308a431ca307d06f49b2ea65e78"
+  },
+  "lib/openzeppelin-contracts": {
+    "rev": "8769b19860863ed14e82ac78eb0d09449a49290b"
+  },
+  "lib/solady": {
+    "rev": "acd959aa4bd04720d640bf4e6a5c71037510cc4b"
+  },
+  "lib/solmate": {
+    "rev": "bff24e835192470ed38bf15dbed6084c2d723ace"
+  }
+}

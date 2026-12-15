@@ -8,7 +8,7 @@ description: "Oracle 与 UMA 适配器"
 # Oracle 与 UMA 适配器:谁来调 reportPayouts
 
 > 源码:上游仓库 Polymarket/uma-ctf-adapter,HEAD = `8b76cc9`(合并 `feat/adapter-v4`,2025-09-03),`pragma solidity 0.8.15`。下文行号默认指 `src/UmaCtfAdapter.sol`。
-> **范围声明**:`OptimisticOracleV2` 与 DVM 本体的源码**不在素材里**,只有接口(`src/interfaces/IOptimisticOracleV2.sol`)和测试里的真实 OO 部署。凡是只能由 OO 内部实现回答的问题(保证金怎么分、DVM 投票机制细节),我标"未能核实"。
+> **范围声明**:`OptimisticOracleV2` 与 DVM 本体的源码**不在素材里**,只有接口(`src/interfaces/IOptimisticOracleV2.sol`)和适配器仓库自带的预编译 OO 字节码(本站测试直接部署它来实测)。凡是只能由 OO 内部实现回答的问题(保证金怎么分、DVM 投票机制细节),我标"未能核实"。
 
 > **实测覆盖说明**:UMA CTF Adapter 本身**没有**被 everything-solidity/prediction-market 的 Foundry 工程覆盖(该工程 README「已知限制」第 2 条),本章带数字的例子(折叠块「带数字验算」)仍只是 Python 验算,未做合约实测。与本章相接、已实测的部分是 NegRiskOperator 接 UMA 之后的行为(见折叠块「经济学风险清单」第 7 点与 [06 章](06-neg-risk.md))。
 
@@ -140,7 +140,8 @@ stateDiagram-v2
 
 - **对接合约**:读 `ready(questionID)` 判断能否结算;结算触发是**无权限**的,你的脚本可以代任何人调 `resolve`;但要处理 `InvalidOOPrice` revert(价格不是 0/0.5/1 时永远 revert,只能靠管理员兜底)。
 - **前端展示**:状态不要只显示"进行中",至少区分"挑战期 / 已 reset / DVM 投票 / 已 flag"。已 reset 或进 DVM 的问题,倒计时会重来或变成数天。
-- **测试清单**:用上面的步进器当用例表:无争议、一次争议、二次争议、Ignore 价格、无效价格、flag 后 resolve、安全期内外 unflag。注意 UMA CTF Adapter 本身未被本站 Foundry 工程覆盖,上述行为是读源码所得;已实测的是 NegRiskOperator 接 UMA 之后的校验(见 [第 6 章](06-neg-risk.md))。
+- **测试清单**:用上面的步进器当用例表:无争议、一次争议、二次争议、Ignore 价格、无效价格、flag 后 resolve、安全期内外 unflag。这些路径本站已经在 Foundry 里实测过:`prediction-market/test/UmaAdapter.t.sol` 共 16 个用例,用的是**真实的适配器源码 + 真实的 OptimisticOracleV2 字节码 + 真实的 CTF**,只有 DVM(UMA 持币人投票)用一个可手动设定结果的替身代替。NegRiskOperator 接 UMA 之后的校验另见 [第 6 章](06-neg-risk.md)。
+- **一个会坑到对接方的细节**:`getExpectedPayouts` 读的是请求的 `resolvedPrice`,而它要到**结算那一刻**才写入。所以提议了 YES、挑战期也过了,只要还没人结算,它返回的仍是 `[0,1]`(NO)。想预览结果请读请求的 `proposedPrice`,不要拿 `getExpectedPayouts` 当预测用(实测:`test_optimistic_yes_resolvesAndRedeems`)。
 
 ## 5. 折叠区:源码、验算与风险
 

@@ -5,3 +5,4 @@ solady/=lib/solady/src/
 exchange/=lib/ctf-exchange/src/exchange/
 lib/neg-risk-ctf-adapter/:src/=lib/neg-risk-ctf-adapter/src/
 lib/exchange-fee-module/:src/=lib/exchange-fee-module/src/
+src/interfaces/IBulletinBoard.sol=vendor/uma-ctf-adapter/src/interfaces/IBulletinBoard.sol

@@ -22,3 +22,6 @@
 [submodule "prediction-market/lib/exchange-fee-module"]
 	path = prediction-market/lib/exchange-fee-module
 	url = https://github.com/Polymarket/exchange-fee-module
+[submodule "prediction-market/vendor/uma-ctf-adapter"]
+	path = prediction-market/vendor/uma-ctf-adapter
+	url = https://github.com/Polymarket/uma-ctf-adapter.git
