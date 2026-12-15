@@ -10,7 +10,7 @@ description: "合约实测报告(Foundry)"
 > 本报告配套 `everything-solidity/prediction-market/`(Foundry 工程)。本系列文档里每个带数字的例子,这里都用**真实合约源码**在本地链上跑了一遍,
 > 并与文中的 Python 验算逐项对照。输出片段是 `forge test -vv` 的**原样输出**(只删了与本节无关的行)。
 >
-> **补充(UMA 适配器实测):** 本报告成稿时共 72 个测试。之后新增 `test/UmaAdapter.t.sol`(17 个,真实适配器源码 + 真实 OptimisticOracleV2 字节码,只把 DVM 换成替身),全工程现为 **96 个测试全绿**;新增部分的内容见第 3 章与工程 README 的测试对照表。以下实测记录仍是那 72 个的原始输出。
+> **补充(UMA 适配器实测):** 本报告成稿时共 72 个测试。之后新增 `test/UmaAdapter.t.sol`(17 个,真实适配器源码 + 真实 OptimisticOracleV2 字节码,只把 DVM 换成替身),再新增 `test/SecurityHistory.t.sol`(7 个,复现已披露的鬼成交与审计问题,见 [09 合约安全](09-security-history.md)),全工程现为 **103 个测试全绿**;新增部分的内容见第 3 章与工程 README 的测试对照表。以下实测记录仍是那 72 个的原始输出。
 >
 > **结论先行:** 72 个测试全绿(0 失败);本系列 02、04、06、06b 里**所有数字与文中 Python 验算逐项一致,没有发现数值不一致**。
 > 另有 5 处值得注明的源码实情,见第 6 节。

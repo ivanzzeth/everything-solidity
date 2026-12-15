@@ -97,7 +97,7 @@ flowchart LR
 | `collectionId` 结果集合 | 哪几个选项算"赢"? | "Yes" = 槽0;"A 或 B" = 槽0 和槽1 |
 | `positionId` 头寸 | 用哪种抵押品兑现? | "以 USDC 为抵押的 Yes",这才是能转账的 ERC-1155 tokenId |
 
-"哪几个选项算赢"用**位掩码(indexSet)**表示:槽 j 对应第 j 位。Yes=槽0=`0b01`=1,No=槽1=`0b10`=2;三结果时 A=1、B=2、C=4,"A 或 B"=`0b011`=3。
+"哪几个选项算赢"用**位掩码**(indexSet)表示:槽 j 对应第 j 位。Yes=槽0=`0b01`=1,No=槽1=`0b10`=2;三结果时 A=1、B=2、C=4,"A 或 B"=`0b011`=3。
 
 ```mermaid
 flowchart LR

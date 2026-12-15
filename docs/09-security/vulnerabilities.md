@@ -197,7 +197,7 @@ uint denominator = 2;
 
 所以不要用 `address(this).balance` 做严格相等判断，要自己记账。
 
-**注意：**可能不明显的事情： `payable` 修饰符仅适用于来自 *外部* 合约的调用。如果我在同一个合约的 Payable 函数中调用了一个非 Payable 函数，这个非 Payable 函数不会失败，尽管 `msg.value` 它仍然被设置。
+**注意**：可能不明显的事情： `payable` 修饰符仅适用于来自 *外部* 合约的调用。如果我在同一个合约的 Payable 函数中调用了一个非 Payable 函数，这个非 Payable 函数不会失败，尽管 `msg.value` 它仍然被设置。
 
 #### 显式标记函数和状态变量的可见性
 
@@ -301,7 +301,7 @@ contract Election {
 
 在这种情况下， `Registry` 合约可以通过调用 `Election.vote()` inside 进行重入攻击`isVoter()`。
 
-**注意：**使用 [函数修饰器](https://solidity.readthedocs.io/en/develop/contracts.html#function-modifiers) 替换多个函数中的重复条件检查，例如 `isOwner()`，否则在函数内部使用 `require` 或 `revert` 。这使您的智能合约代码更具可读性和更易于审计。
+**注意**：使用 [函数修饰器](https://solidity.readthedocs.io/en/develop/contracts.html#function-modifiers) 替换多个函数中的重复条件检查，例如 `isOwner()`，否则在函数内部使用 `require` 或 `revert` 。这使您的智能合约代码更具可读性和更易于审计。
 
 ### 时间戳依赖
 
@@ -518,7 +518,7 @@ pragma solidity 0.4.4;
 
 注意：浮动 pragma 版本（即 `^0.4.25`）用 `0.4.26-nightly.2018.9.25` 来编译是 OK 的，但不应使用 nightly 来编译生产代码。
 
-**警告：**当合约打算供其他开发人员使用时，可以允许 Pragma 语句浮动，例如库或 EthPM 包中的合约。否则，开发人员需要手动更新编译指示才能在本地编译。
+**警告**：当合约打算供其他开发人员使用时，可以允许 Pragma 语句浮动，例如库或 EthPM 包中的合约。否则，开发人员需要手动更新编译指示才能在本地编译。
 
 #### 使用事件来监控合约活动
 

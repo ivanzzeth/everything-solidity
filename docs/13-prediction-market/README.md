@@ -18,6 +18,7 @@ flowchart LR
   D --> F["07 手续费模块"]
   B --> G["06 NegRisk"]
   D -.实测.-> H["08 Foundry 实测报告"]
+  D --> I["09 合约安全:已披露的漏洞与事故"]
 ```
 
 | # | 篇 | |
@@ -30,5 +31,6 @@ flowchart LR
 | 6 | [NegRisk 多结果市场](./06-neg-risk.md) |
 | 7 | [交易所手续费模块](./07-fee-module.md) |
 | 8 | [合约实测报告(Foundry)](./08-lab-report.md) |
+| 9 | [合约安全:已披露的漏洞与事故](./09-security-history.md) |
 
 每章按"直觉 → 从零推导 → 对照源码 → 带数字走一遍 → 结构图"组织。带数字的例子都用 Python 验算过,并在 `prediction-market/` 里用真实合约源码跑 Foundry 测试复核。源码以仓库内 `prediction-market/lib/` 的固定提交为准。

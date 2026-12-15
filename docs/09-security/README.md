@@ -26,7 +26,7 @@ description: "合约安全章节索引"
 
 ![image-20230430183959870](../assets/image-20230430183959870.png)
 
-Smart contract security is systematic engineering that should be explored from a global perspective. Accordingly, we classify current smart contract security solutions in terms of the evolution of the contract lifecycle**.** Similar to the traditional software lifecycle, we divide the contract lifecycle into four phases: *security design*, security *implementation*, *testing* *before deployment*, and *monitoring and analysis*. In any of these phases, contract security is paramount. Figure 10 illustrates the state of the art of smart contract security based on these phases.
+Smart contract security is systematic engineering that should be explored from a global perspective. Accordingly, we classify current smart contract security solutions in terms of the evolution of the contract lifecycle. Similar to the traditional software lifecycle, we divide the contract lifecycle into four phases: *security design*, security *implementation*, *testing* *before deployment*, and *monitoring and analysis*. In any of these phases, contract security is paramount. Figure 10 illustrates the state of the art of smart contract security based on these phases.
 
 
 The horizontal axis in Figure shows the evolution of the smart contract lifecycle. We clustered related research works into different themes spanning one or more phases. Each theme is represented by a rounded rectangle with a red title. For each theme, different types of related works, which are separated by commas, are shown in the body of the corresponding rectangle. We illustrate these themes in terms of different lifecycle phases in the following sections[3].

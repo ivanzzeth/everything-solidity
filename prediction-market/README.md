@@ -111,6 +111,7 @@ prediction-market/
 | `NegRiskOperatorTest` | 06 §3.6 | flag / emergencyResolve 的权限与 `DELAY_PERIOD = 0` |
 | `FeeModule.t.sol` | 06b §3 | 买 100@0.40、200bps、意图费 1.5 → 收 2.0 退 0.5;意图 0 / 2.5;卖 100@0.70 收 0.6 退 0.2 |
 | `CTFOpinionVariant.t.sol` | 02 | Opinion 版与 Gnosis 原版的相同点与差异 |
+| `SecurityHistory.t.sol` | 09 | 鬼成交四个向量(nonce / 授权 / 余额 / 收货拒收,均带"恢复条件即成交"的对照);ChainSecurity 已修复项(费率入哈希、零地址签名者)与 Risk Accepted 项(误转代币被下一个 taker 吞掉) |
 
 真实的运行输出与逐项对照见 `docs/13-prediction-market/08-lab-report.md`。
 
@@ -120,7 +121,7 @@ prediction-market/
    `error: file src/... not found`(出自 `lib/neg-risk-ctf-adapter` 内部的 `src/...` 引用)。编译与测试本身**不受影响**(退出码 0、全部通过),
    所以建议 `forge test 2>/dev/null`。`foundry.toml` 已关掉 `lint_on_build`。
 2. **没覆盖的**:真实 DVM 的投票过程(测试里用可手动设定结果的替身);`NegRiskCtfExchange` / `NegRiskFeeModule` 与 Exchange 的联动(neg-risk 仓库 submodule 钉的是更老的
-   `ctf-exchange@2745c30` 与 `exchange-fee-module@9abb8cd`,与本工程固定的版本不同,见 lab-report);ERC-1271 签名;`fillOrder`/`fillOrders`。
+   `ctf-exchange@2745c30` 与 `exchange-fee-module@9abb8cd`,与本工程固定的版本不同,见 lab-report);ERC-1271 的真实钱包验签(`SecurityHistory.t.sol` 只用一个无条件认可的替身钱包,复现"收货拒收");`fillOrder`/`fillOrders`。
 3. **Proxy / Safe 工厂是替身**(`MockFactories.sol`):交易所只用「implementation + 工厂地址」按 CREATE2 公式**推导**钱包地址,从不要求该地址有代码,
    所以测试里推导出的地址无代码,用 `vm.prank` 代它授权。没有使用 Polygon 真实的工厂地址。
 4. **ECDSA 签名字节与文章里的 Python 不同**:同一个 orderHash,Foundry 的 `vm.sign` 与文章里 Python 选的随机数 k 不同,(r,s) 不同;
@@ -132,6 +133,6 @@ prediction-market/
 ## 校验
 
 ```bash
-forge test 2>/dev/null          # 96 个测试(artifact 齐全时)
+forge test 2>/dev/null          # 103 个测试(artifact 齐全时)
 node scripts/build-ctf.mjs      # 重编 CTF,git diff 应为空(同一 solc 版本下)
 ```
