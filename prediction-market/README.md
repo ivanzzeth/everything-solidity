@@ -103,7 +103,7 @@ prediction-market/
 | `test_convert_fee_100bips` | 06 §4.3 | 用户 99/99,Vault 1/1 |
 | `test_convert_fourOutcomes_payoffComparison` | 06 §4.2 | 四种结局的兑付与 WCOL 剩余(无人赢:100 / 0,WCOL 剩 100) |
 | `UmaAdapter.t.sol::test_optimistic_*`、`test_unknown_price_pays5050`、`test_invalidPrice_revertsOnResolve` | 03 | 无争议路径:YES→[1,0]、NO→[0,1]、0.5→[1,1](den=2)、非法价格 revert;提议者拿回保证金+奖励;CTF 赎回还原抵押品 |
-| `test_firstDispute_*`、`test_secondDispute_*`、`test_dvmIgnorePrice_*` | 03 | 首次争议自动 reset(新 requestTimestamp);二次争议只打 refund 标记并进 DVM,奖励停在 adapter、resolve 时还给创建者;DVM 返回 Ignore 价格则再 reset、不结算 |
+| `test_firstDispute_*`、`test_secondDispute_*`、`test_dvmIgnorePrice_*`、`test_ignorePrice_resetHasNoCap` | 03 | 首次争议自动 reset(新 requestTimestamp);二次争议只打 refund 标记并进 DVM,奖励停在 adapter、resolve 时还给创建者;DVM 返回 Ignore 价格则再 reset、不结算,且这种重置没有次数上限 |
 | `test_flag_*`、`test_unflag_*`、`test_pause_*`、`test_adminOnly`、`test_adminReset_*` | 03 | flag 后 1 小时安全期内不能手动裁决、非法 payout 被拒;安全期后才不能 unflag;pause 阻断 resolve;管理员专属函数的权限 |
 | `test_initialize_*`、`test_priceDisputed_onlyOptimisticOracle` | 03 | 初始化会 prepareCondition 并向 OO 发请求;不支持的代币、重复初始化 revert;只有 OO 能回调 priceDisputed |
 | `test_convert_N10_*` | 06 §0、§4 | N=10:资金占用、1 个 NO→9 个 YES |
@@ -132,6 +132,6 @@ prediction-market/
 ## 校验
 
 ```bash
-forge test 2>/dev/null          # 95 个测试(artifact 齐全时)
+forge test 2>/dev/null          # 96 个测试(artifact 齐全时)
 node scripts/build-ctf.mjs      # 重编 CTF,git diff 应为空(同一 solc 版本下)
 ```

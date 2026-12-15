@@ -340,6 +340,32 @@ contract UmaAdapterTest is Base {
         assertEq(ctf.payoutDenominator(conditionId), 0);
     }
 
+    /// 源码注释说"一个问题只能 reset 一次",但 Ignore 价格的重置路径不检查 reset 标志:
+    /// DVM 连续两次返回 Ignore,适配器连续两次重发请求,没有任何次数上限。
+    function test_ignorePrice_resetHasNoCap() public {
+        _init(0);
+        _propose(YES);
+        _dispute(); // 第一次 reset(reset=true)
+        _propose(YES);
+        _dispute(); // 进 DVM
+
+        dvm.set(true, type(int256).min);
+        uint256 ts1 = _ts();
+        vm.warp(block.timestamp + 100);
+        adapter.resolve(questionId); // Ignore → 第 2 次重发
+        uint256 ts2 = _ts();
+        assertTrue(ts2 > ts1);
+
+        // 新请求同样走完"提议 → 争议 → DVM 返回 Ignore"
+        _propose(YES);
+        _dispute();
+        vm.warp(block.timestamp + 100);
+        adapter.resolve(questionId); // Ignore → 第 3 次重发,没有被拒绝
+        assertTrue(_ts() > ts2);
+        assertFalse(adapter.getQuestion(questionId).resolved);
+        assertEq(ctf.payoutDenominator(conditionId), 0, "market never resolves while DVM keeps ignoring");
+    }
+
     function test_priceDisputed_onlyOptimisticOracle() public {
         _init(0);
         vm.expectRevert(abi.encodeWithSignature("NotOptimisticOracle()"));
