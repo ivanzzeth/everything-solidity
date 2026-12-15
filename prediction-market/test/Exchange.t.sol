@@ -273,6 +273,13 @@ contract ExchangeTest is ExchangeBase {
         _feeRow(unicode"买 100 A  @0.90", 200, 100 * U, 90 * U, 100 * U, Side.BUY, 222222);
         _feeRow(unicode"卖 100 A' @0.10", 200, 100 * U, 100 * U, 10 * U, Side.SELL, 0.2e6);
         _feeRow(unicode"买 100 A  @0.40", 200, 100 * U, 40 * U, 100 * U, Side.BUY, 2 * U);
+        // 手册 §七"手续费为什么是 min(p,1-p)"推导表里的另外两个价格(200bps、100 份):
+        // 卖 A @0.99 收 0.02 USDC;对称的"买 A' @0.01"收 2 份代币,折合 2 x 0.01 = 0.02 USDC
+        _feeRow(unicode"卖 100 A  @0.99", 200, 100 * U, 100 * U, 99 * U, Side.SELL, 0.02e6);
+        _feeRow(unicode"买 100 A' @0.01", 200, 100 * U, 1 * U, 100 * U, Side.BUY, 2 * U);
+        // 卖 A @0.70 收 0.6 USDC;对称的"买 A' @0.30"收 2 份代币,折合 2 x 0.30 = 0.6 USDC
+        _feeRow(unicode"卖 100 A  @0.70", 200, 100 * U, 100 * U, 70 * U, Side.SELL, 0.6e6);
+        _feeRow(unicode"买 100 A' @0.30", 200, 100 * U, 30 * U, 100 * U, Side.BUY, 2 * U);
         // 对称性:p=0.9 时 买 A 折合价值 = 222222 * 0.9 ≈ 0.2 USDC = 卖 A 的 0.2 USDC
         assertApproxEqAbs(uint256(222222) * 9 / 10, uint256(200000), 1);
     }
