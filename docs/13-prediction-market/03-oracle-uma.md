@@ -156,89 +156,89 @@ stateDiagram-v2
 
 #### 5.1 initialize(`:88-116`)
 
-```solidity
- 88 │ function initialize(
- 89 │     bytes memory ancillaryData,
- 90 │     address rewardToken,
- 91 │     uint256 reward,
- 92 │     uint256 proposalBond,
- 93 │     uint256 liveness
- 94 │ ) external returns (bytes32 questionID) {
- 95 │     if (!collateralWhitelist.isOnWhitelist(rewardToken)) revert UnsupportedToken();
- 96 │
- 97 │     bytes memory data = AncillaryDataLib._appendAncillaryData(msg.sender, ancillaryData);
- 98 │     if (ancillaryData.length == 0 || data.length > MAX_ANCILLARY_DATA) revert InvalidAncillaryData();
- 99 │
-100 │     questionID = keccak256(data);
-101 │
-102 │     if (_isInitialized(questions[questionID])) revert Initialized();
-103 │
-104 │     uint256 timestamp = block.timestamp;
-105 │
-106 │     // Persist the question parameters in storage
-107 │     _saveQuestion(msg.sender, questionID, data, timestamp, rewardToken, reward, proposalBond, liveness);
-108 │
-109 │     // Prepare the question on the CTF
-110 │     ctf.prepareCondition(address(this), questionID, 2);
-111 │
-112 │     // Request a price for the question from the OO
-113 │     _requestPrice(msg.sender, timestamp, data, rewardToken, reward, proposalBond, liveness);
-114 │
-115 │     emit QuestionInitialized(questionID, timestamp, msg.sender, data, rewardToken, reward, proposalBond);
-116 │ }
+```solidity start=88
+function initialize(
+    bytes memory ancillaryData,
+    address rewardToken,
+    uint256 reward,
+    uint256 proposalBond,
+    uint256 liveness
+) external returns (bytes32 questionID) {
+    if (!collateralWhitelist.isOnWhitelist(rewardToken)) revert UnsupportedToken();
+
+    bytes memory data = AncillaryDataLib._appendAncillaryData(msg.sender, ancillaryData);
+    if (ancillaryData.length == 0 || data.length > MAX_ANCILLARY_DATA) revert InvalidAncillaryData();
+
+    questionID = keccak256(data);
+
+    if (_isInitialized(questions[questionID])) revert Initialized();
+
+    uint256 timestamp = block.timestamp;
+
+    // Persist the question parameters in storage
+    _saveQuestion(msg.sender, questionID, data, timestamp, rewardToken, reward, proposalBond, liveness);
+
+    // Prepare the question on the CTF
+    ctf.prepareCondition(address(this), questionID, 2);
+
+    // Request a price for the question from the OO
+    _requestPrice(msg.sender, timestamp, data, rewardToken, reward, proposalBond, liveness);
+
+    emit QuestionInitialized(questionID, timestamp, msg.sender, data, rewardToken, reward, proposalBond);
+}
 ```
 
 一笔交易里原子完成三件事:存问题(`:107`)、在 CTF 上 prepare(`:110`,**槽数固定为 2**)、向 OO 发价格请求(`:113`)。`questionID` 是拼了创建者地址的问题数据的哈希(`:97`、`:100`),所以不同人发同一个问题得到不同的 ID。参数含义(`:76-87` 注释):`reward` 给成功提议者;`proposalBond` 为 0 则用 OO 默认保证金;`liveness` 为 0 则用默认 2 小时。奖励币种必须在 UMA 的 `CollateralWhitelist` 里(构造函数从 Finder 取,`:64`,检查在 `:95`)。
 
 `_requestPrice` 做五件事,下面按行号对照:
 
-```solidity
-341 │ function _requestPrice(
-342 │     address requestor,
-343 │     uint256 requestTimestamp,
-344 │     bytes memory ancillaryData,
-345 │     address rewardToken,
-346 │     uint256 reward,
-347 │     uint256 bond,
-348 │     uint256 liveness
-349 │ ) internal {
-350 │     if (reward > 0) {
-351 │         // If the requestor is not the Adapter, the requestor pays for the price request
-352 │         // If not, the Adapter pays for the price request
-353 │         if (requestor != address(this)) {
-354 │             TransferHelper._transferFromERC20(rewardToken, requestor, address(this), reward);
-355 │         }
-356 │
-357 │         // Approve the OO as spender on the reward token from the Adapter
-358 │         if (IERC20(rewardToken).allowance(address(this), address(optimisticOracle)) < reward) {
-359 │             IERC20(rewardToken).approve(address(optimisticOracle), type(uint256).max);
-360 │         }
-361 │     }
-362 │
-363 │     // Send a price request to the Optimistic oracle
-364 │     optimisticOracle.requestPrice(
-365 │         YES_OR_NO_IDENTIFIER, requestTimestamp, ancillaryData, IERC20(rewardToken), reward
-366 │     );
-367 │
-368 │     // Ensure the price request is event based
-369 │     optimisticOracle.setEventBased(YES_OR_NO_IDENTIFIER, requestTimestamp, ancillaryData);
-370 │
-371 │     // Ensure that the dispute callback flag is set
-372 │     optimisticOracle.setCallbacks(
-373 │         YES_OR_NO_IDENTIFIER,
-374 │         requestTimestamp,
-375 │         ancillaryData,
-376 │         false, // DO NOT set callback on priceProposed
-377 │         true, // DO set callback on priceDisputed
-378 │         false // DO NOT set callback on priceSettled
-379 │     );
-380 │
-381 │     // Update the proposal bond on the Optimistic oracle if necessary
-382 │     if (bond > 0) optimisticOracle.setBond(YES_OR_NO_IDENTIFIER, requestTimestamp, ancillaryData, bond);
-383 │     if (liveness > 0) {
-384 │         optimisticOracle.setCustomLiveness(YES_OR_NO_IDENTIFIER, requestTimestamp, ancillaryData, liveness);
-385 │     }
-386 │ }
+```solidity start=341
+function _requestPrice(
+    address requestor,
+    uint256 requestTimestamp,
+    bytes memory ancillaryData,
+    address rewardToken,
+    uint256 reward,
+    uint256 bond,
+    uint256 liveness
+) internal {
+    if (reward > 0) {
+        // If the requestor is not the Adapter, the requestor pays for the price request
+        // If not, the Adapter pays for the price request
+        if (requestor != address(this)) {
+            TransferHelper._transferFromERC20(rewardToken, requestor, address(this), reward);
+        }
+
+        // Approve the OO as spender on the reward token from the Adapter
+        if (IERC20(rewardToken).allowance(address(this), address(optimisticOracle)) < reward) {
+            IERC20(rewardToken).approve(address(optimisticOracle), type(uint256).max);
+        }
+    }
+
+    // Send a price request to the Optimistic oracle
+    optimisticOracle.requestPrice(
+        YES_OR_NO_IDENTIFIER, requestTimestamp, ancillaryData, IERC20(rewardToken), reward
+    );
+
+    // Ensure the price request is event based
+    optimisticOracle.setEventBased(YES_OR_NO_IDENTIFIER, requestTimestamp, ancillaryData);
+
+    // Ensure that the dispute callback flag is set
+    optimisticOracle.setCallbacks(
+        YES_OR_NO_IDENTIFIER,
+        requestTimestamp,
+        ancillaryData,
+        false, // DO NOT set callback on priceProposed
+        true, // DO set callback on priceDisputed
+        false // DO NOT set callback on priceSettled
+    );
+
+    // Update the proposal bond on the Optimistic oracle if necessary
+    if (bond > 0) optimisticOracle.setBond(YES_OR_NO_IDENTIFIER, requestTimestamp, ancillaryData, bond);
+    if (liveness > 0) {
+        optimisticOracle.setCustomLiveness(YES_OR_NO_IDENTIFIER, requestTimestamp, ancillaryData, liveness);
+    }
+}
 ```
 
 ① 若 `reward>0` 且请求者不是适配器自己,从请求者拉奖励并授权 OO(`:350-361`);② `requestPrice`(`:364`);③ **`setEventBased`**(`:369`):按 OO 接口注释(`IOptimisticOracleV2.sol:88-98`),事件型请求以**提议时间**而非请求时间评估、**禁止提议 `TOO_EARLY_RESPONSE`**(提前提议者会输保证金)、并**自动开启"争议时退还奖励"**;④ **`setCallbacks`**(`:372-379`)只开 `priceDisputed` 回调;⑤ 需要则 `setBond`、`setCustomLiveness`(`:382-385`)。
@@ -252,108 +252,108 @@ stateDiagram-v2
 
 `ready` = 已初始化 ∧ 未暂停 ∧ 未结算 ∧ OO `hasPrice`(`:299-304`)。`resolve` 对任何人开放,它只是做检查,然后交给 `_resolve`:
 
-```solidity
-129 │ function resolve(bytes32 questionID) external {
-130 │     QuestionData storage questionData = questions[questionID];
-131 │
-132 │     if (!_isInitialized(questionData)) revert NotInitialized();
-133 │     if (questionData.paused) revert Paused();
-134 │     if (questionData.resolved) revert Resolved();
-135 │     if (!_hasPrice(questionData)) revert NotReadyToResolve();
-136 │
-137 │     // Resolve the underlying market
-138 │     return _resolve(questionID, questionData);
-139 │ }
+```solidity start=129
+function resolve(bytes32 questionID) external {
+    QuestionData storage questionData = questions[questionID];
+
+    if (!_isInitialized(questionData)) revert NotInitialized();
+    if (questionData.paused) revert Paused();
+    if (questionData.resolved) revert Resolved();
+    if (!_hasPrice(questionData)) revert NotReadyToResolve();
+
+    // Resolve the underlying market
+    return _resolve(questionID, questionData);
+}
 ```
 
-```solidity
-416 │ function _resolve(bytes32 questionID, QuestionData storage questionData) internal {
-417 │     // Get the price from the OO
-418 │     int256 price = optimisticOracle.settleAndGetPrice(
-419 │         YES_OR_NO_IDENTIFIER, questionData.requestTimestamp, questionData.ancillaryData
-420 │     );
-421 │
-422 │     // If the OO returns the ignore price, reset the question
-423 │     if (price == _ignorePrice()) return _reset(address(this), questionID, true, questionData);
-424 │
-425 │     // Set resolved flag
-426 │     questionData.resolved = true;
-427 │
-428 │     // If refund flag is set, this indicates that the question's reward now sits on the Adapter.
-429 │     // Refund the reward to the question creator on resolution
-430 │     if (questionData.refund) _refund(questionData);
-431 │
-432 │     // Construct the payout array for the question
-433 │     uint256[] memory payouts = _constructPayouts(price);
-434 │
-435 │     // Resolve the underlying CTF market
-436 │     ctf.reportPayouts(questionID, payouts);
-437 │
-438 │     emit QuestionResolved(questionID, price, payouts);
-439 │ }
+```solidity start=416
+function _resolve(bytes32 questionID, QuestionData storage questionData) internal {
+    // Get the price from the OO
+    int256 price = optimisticOracle.settleAndGetPrice(
+        YES_OR_NO_IDENTIFIER, questionData.requestTimestamp, questionData.ancillaryData
+    );
+
+    // If the OO returns the ignore price, reset the question
+    if (price == _ignorePrice()) return _reset(address(this), questionID, true, questionData);
+
+    // Set resolved flag
+    questionData.resolved = true;
+
+    // If refund flag is set, this indicates that the question's reward now sits on the Adapter.
+    // Refund the reward to the question creator on resolution
+    if (questionData.refund) _refund(questionData);
+
+    // Construct the payout array for the question
+    uint256[] memory payouts = _constructPayouts(price);
+
+    // Resolve the underlying CTF market
+    ctf.reportPayouts(questionID, payouts);
+
+    emit QuestionResolved(questionID, price, payouts);
+}
 ```
 
 `settleAndGetPrice`(`:418`)是**非 view**的:没结算会顺手结算(`IOptimisticOracleV2.sol:145-155`)。适配器此刻是 `msg.sender`,所以 CTF 里重算出的 `conditionId` 正好是 `:110` 注册的那个。`:423` 是 Ignore 分支:重置而不结算。
 
 价格怎么变成 payouts:
 
-```solidity
-461 │ function _constructPayouts(int256 price) internal pure returns (uint256[] memory) {
-462 │     // Payouts: [YES, NO]
-463 │     uint256[] memory payouts = new uint256[](2);
-464 │     // Valid prices are 0, 0.5 and 1
-465 │     if (price != 0 && price != 0.5 ether && price != 1 ether) revert InvalidOOPrice();
-466 │
-467 │     if (price == 0) {
-468 │         // NO: Report [Yes, No] as [0, 1]
-469 │         payouts[0] = 0;
-470 │         payouts[1] = 1;
-471 │     } else if (price == 0.5 ether) {
-472 │         // UNKNOWN: Report [Yes, No] as [1, 1], 50/50
-473 │         // Note that a tie is not a valid outcome when used with the `NegRiskOperator`
-474 │         payouts[0] = 1;
-475 │         payouts[1] = 1;
-476 │     } else {
-477 │         // YES: Report [Yes, No] as [1, 0]
-478 │         payouts[0] = 1;
-479 │         payouts[1] = 0;
-480 │     }
-481 │     return payouts;
-482 │ }
+```solidity start=461
+function _constructPayouts(int256 price) internal pure returns (uint256[] memory) {
+    // Payouts: [YES, NO]
+    uint256[] memory payouts = new uint256[](2);
+    // Valid prices are 0, 0.5 and 1
+    if (price != 0 && price != 0.5 ether && price != 1 ether) revert InvalidOOPrice();
+
+    if (price == 0) {
+        // NO: Report [Yes, No] as [0, 1]
+        payouts[0] = 0;
+        payouts[1] = 1;
+    } else if (price == 0.5 ether) {
+        // UNKNOWN: Report [Yes, No] as [1, 1], 50/50
+        // Note that a tie is not a valid outcome when used with the `NegRiskOperator`
+        payouts[0] = 1;
+        payouts[1] = 1;
+    } else {
+        // YES: Report [Yes, No] as [1, 0]
+        payouts[0] = 1;
+        payouts[1] = 0;
+    }
+    return payouts;
+}
 ```
 
-```solidity
-490 │ function _ignorePrice() internal pure returns (int256) {
-491 │     return type(int256).min;
-492 │ }
+```solidity start=490
+function _ignorePrice() internal pure returns (int256) {
+    return type(int256).min;
+}
 ```
 
 `0` → `[0,1]`(No 赢);`0.5e18` → `[1,1]`(未知/平局,50/50);`1e18` → `[1,0]`(Yes 赢);**其他任何值直接 `revert InvalidOOPrice`**(`:465`)。`type(int256).min` 是 **Ignore 价格**(`:490-492`),表示"问题无法回答",触发 reset 而不是结算(`:423`)。
 
 #### 5.4 priceDisputed 回调(`:163-183`)
 
-```solidity
-163 │ function priceDisputed(bytes32, uint256, bytes memory ancillaryData, uint256) external onlyOptimisticOracle {
-164 │     bytes32 questionID = keccak256(ancillaryData);
-165 │     QuestionData storage questionData = questions[questionID];
-166 │
-167 │     // If a Question is already resolved, e.g by resolveManually, the priceDisputed callback should not update
-168 │     // any storage parameters.
-169 │     // Refund the reward to the question creator
-170 │     if (questionData.resolved) {
-171 │         TransferHelper._transfer(questionData.rewardToken, questionData.creator, questionData.reward);
-172 │         return;
-173 │     }
-174 │
-175 │     if (questionData.reset) {
-176 │         questionData.refund = true;
-177 │         return;
-178 │     }
-179 │
-180 │     // If the question has not been reset previously, reset the question
-181 │     // Ensures that there are at most 2 OO Requests at a time for a question
-182 │     _reset(address(this), questionID, false, questionData);
-183 │ }
+```solidity start=163
+function priceDisputed(bytes32, uint256, bytes memory ancillaryData, uint256) external onlyOptimisticOracle {
+    bytes32 questionID = keccak256(ancillaryData);
+    QuestionData storage questionData = questions[questionID];
+
+    // If a Question is already resolved, e.g by resolveManually, the priceDisputed callback should not update
+    // any storage parameters.
+    // Refund the reward to the question creator
+    if (questionData.resolved) {
+        TransferHelper._transfer(questionData.rewardToken, questionData.creator, questionData.reward);
+        return;
+    }
+
+    if (questionData.reset) {
+        questionData.refund = true;
+        return;
+    }
+
+    // If the question has not been reset previously, reset the question
+    // Ensures that there are at most 2 OO Requests at a time for a question
+    _reset(address(this), questionID, false, questionData);
+}
 ```
 
 只允许 OO 调用(`:51-54`)。三个分支:
@@ -361,29 +361,29 @@ stateDiagram-v2
 2. **已经 reset 过**(第二次争议,`:175-178`):只置 `refund = true`——此时 OO 已把奖励退回适配器(事件型请求的特性),标记"奖励躺在适配器里,结算时还给创建者";请求继续走 DVM;
 3. **第一次争议**(`:182`):`_reset`——把 `requestTimestamp` 改成当前时间、`reset=true`、**重新发一个价格请求**,请求者是适配器自己,用刚退回的奖励付钱。注释说明目的:"确保任何时候最多只有 2 个 OO 请求"。
 
-```solidity
-390 │ function _reset(address requestor, bytes32 questionID, bool resetRefund, QuestionData storage questionData)
-391 │     internal
-392 │ {
-393 │     uint256 requestTimestamp = block.timestamp;
-394 │     // Update the question parameters in storage
-395 │     questionData.requestTimestamp = requestTimestamp;
-396 │     questionData.reset = true;
-397 │     if (resetRefund) questionData.refund = false;
-398 │
-399 │     // Send out a new price request with the new timestamp
-400 │     _requestPrice(
-401 │         requestor,
-402 │         requestTimestamp,
-403 │         questionData.ancillaryData,
-404 │         questionData.rewardToken,
-405 │         questionData.reward,
-406 │         questionData.proposalBond,
-407 │         questionData.liveness
-408 │     );
-409 │
-410 │     emit QuestionReset(questionID);
-411 │ }
+```solidity start=390
+function _reset(address requestor, bytes32 questionID, bool resetRefund, QuestionData storage questionData)
+    internal
+{
+    uint256 requestTimestamp = block.timestamp;
+    // Update the question parameters in storage
+    questionData.requestTimestamp = requestTimestamp;
+    questionData.reset = true;
+    if (resetRefund) questionData.refund = false;
+
+    // Send out a new price request with the new timestamp
+    _requestPrice(
+        requestor,
+        requestTimestamp,
+        questionData.ancillaryData,
+        questionData.rewardToken,
+        questionData.reward,
+        questionData.proposalBond,
+        questionData.liveness
+    );
+
+    emit QuestionReset(questionID);
+}
 ```
 
 README 把这个设计解释为:**"第一次争议自动 reset,保证明显错误的争议不拖慢结算;再次争议说明提议者之间有根本分歧,OO 回落到 DVM,48~72 小时出结果"**(README 的 Architecture 一节;48~72 小时只在 README 里,**未能在 OO 源码核实**)。测试 `testPriceDisputed`、`testPriceDisputedDvmRespondsNo`(`src/test/UmaCtfAdapter.t.sol:859-965`)逐步演示了这条路径。第一个被争议的请求本身在 OO 里的后续(保证金归属)**未能核实**。
@@ -391,65 +391,65 @@ README 把这个设计解释为:**"第一次争议自动 reset,保证明显错�
 #### 5.5 管理员路径(`:207-293`)
 权限来自 `Auth.sol`:部署者自动是 admin(`:17-19`),`onlyAdmin` 用 `admins[msg.sender] == 1`(`:12-15`)。下面四个函数的完整代码:
 
-```solidity
-209 │ function flag(bytes32 questionID) external onlyAdmin {
-210 │     QuestionData storage questionData = questions[questionID];
-211 │
-212 │     if (!_isInitialized(questionData)) revert NotInitialized();
-213 │     if (_isFlagged(questionData)) revert Flagged();
-214 │     if (questionData.resolved) revert Resolved();
-215 │
-216 │     questionData.manualResolutionTimestamp = block.timestamp + SAFETY_PERIOD;
-217 │     questionData.paused = true;
-218 │
-219 │     emit QuestionFlagged(questionID);
-220 │ }
+```solidity start=209
+function flag(bytes32 questionID) external onlyAdmin {
+    QuestionData storage questionData = questions[questionID];
+
+    if (!_isInitialized(questionData)) revert NotInitialized();
+    if (_isFlagged(questionData)) revert Flagged();
+    if (questionData.resolved) revert Resolved();
+
+    questionData.manualResolutionTimestamp = block.timestamp + SAFETY_PERIOD;
+    questionData.paused = true;
+
+    emit QuestionFlagged(questionID);
+}
 ```
-```solidity
-224 │ function unflag(bytes32 questionID) external onlyAdmin {
-225 │     QuestionData storage questionData = questions[questionID];
-226 │
-227 │     if (!_isInitialized(questionData)) revert NotInitialized();
-228 │     if (!_isFlagged(questionData)) revert NotFlagged();
-229 │     if (questionData.resolved) revert Resolved();
-230 │     if (block.timestamp > questionData.manualResolutionTimestamp) revert SafetyPeriodPassed();
-231 │
-232 │     questionData.manualResolutionTimestamp = 0;
-233 │     questionData.paused = false;
-234 │
-235 │     emit QuestionUnflagged(questionID);
-236 │ }
+```solidity start=224
+function unflag(bytes32 questionID) external onlyAdmin {
+    QuestionData storage questionData = questions[questionID];
+
+    if (!_isInitialized(questionData)) revert NotInitialized();
+    if (!_isFlagged(questionData)) revert NotFlagged();
+    if (questionData.resolved) revert Resolved();
+    if (block.timestamp > questionData.manualResolutionTimestamp) revert SafetyPeriodPassed();
+
+    questionData.manualResolutionTimestamp = 0;
+    questionData.paused = false;
+
+    emit QuestionUnflagged(questionID);
+}
 ```
-```solidity
-241 │ function reset(bytes32 questionID) external onlyAdmin {
-242 │     QuestionData storage questionData = questions[questionID];
-243 │     if (!_isInitialized(questionData)) revert NotInitialized();
-244 │     if (questionData.resolved) revert Resolved();
-245 │
-246 │     // Refund the reward to the question creator if necessary
-247 │     if (questionData.refund) _refund(questionData);
-248 │
-249 │     // Reset the question, paying for the price request from the caller
-250 │     _reset(msg.sender, questionID, true, questionData);
-251 │ }
+```solidity start=241
+function reset(bytes32 questionID) external onlyAdmin {
+    QuestionData storage questionData = questions[questionID];
+    if (!_isInitialized(questionData)) revert NotInitialized();
+    if (questionData.resolved) revert Resolved();
+
+    // Refund the reward to the question creator if necessary
+    if (questionData.refund) _refund(questionData);
+
+    // Reset the question, paying for the price request from the caller
+    _reset(msg.sender, questionID, true, questionData);
+}
 ```
-```solidity
-256 │ function resolveManually(bytes32 questionID, uint256[] calldata payouts) external onlyAdmin {
-257 │     QuestionData storage questionData = questions[questionID];
-258 │
-259 │     if (!_isValidPayoutArray(payouts)) revert InvalidPayouts();
-260 │     if (!_isInitialized(questionData)) revert NotInitialized();
-261 │     if (!_isFlagged(questionData)) revert NotFlagged();
-262 │     if (block.timestamp < questionData.manualResolutionTimestamp) revert SafetyPeriodNotPassed();
-263 │
-264 │     questionData.resolved = true;
-265 │
-266 │     // Refund the reward to the question creator if necessary
-267 │     if (questionData.refund) _refund(questionData);
-268 │
-269 │     ctf.reportPayouts(questionID, payouts);
-270 │     emit QuestionManuallyResolved(questionID, payouts);
-271 │ }
+```solidity start=256
+function resolveManually(bytes32 questionID, uint256[] calldata payouts) external onlyAdmin {
+    QuestionData storage questionData = questions[questionID];
+
+    if (!_isValidPayoutArray(payouts)) revert InvalidPayouts();
+    if (!_isInitialized(questionData)) revert NotInitialized();
+    if (!_isFlagged(questionData)) revert NotFlagged();
+    if (block.timestamp < questionData.manualResolutionTimestamp) revert SafetyPeriodNotPassed();
+
+    questionData.resolved = true;
+
+    // Refund the reward to the question creator if necessary
+    if (questionData.refund) _refund(questionData);
+
+    ctf.reportPayouts(questionID, payouts);
+    emit QuestionManuallyResolved(questionID, payouts);
+}
 ```
 
 逐项含义:

@@ -307,105 +307,105 @@ print("positionId(Yes1&Yes2) = 0x%064x" % position_id(usdc, ab))
 > 先读两个映射(`:57`、`:59`):`payoutNumerators[conditionId]` 是分子数组,**长度 = 槽数,长度非 0 就代表"已 prepare"**;`payoutDenominator[conditionId]` **非 0 就代表"已结算"**。整个合约靠这两个变量当状态机。
 
 ### 3.1 prepareCondition(`:65-73`)
-```solidity
-65 │ function prepareCondition(address oracle, bytes32 questionId, uint outcomeSlotCount) external {
-66 │     // Limit of 256 because we use a partition array that is a number of 256 bits.
-67 │     require(outcomeSlotCount <= 256, "too many outcome slots");
-68 │     require(outcomeSlotCount > 1, "there should be more than one outcome slot");
-69 │     bytes32 conditionId = CTHelpers.getConditionId(oracle, questionId, outcomeSlotCount);
-70 │     require(payoutNumerators[conditionId].length == 0, "condition already prepared");
-71 │     payoutNumerators[conditionId] = new uint[](outcomeSlotCount);
-72 │     emit ConditionPreparation(conditionId, oracle, questionId, outcomeSlotCount);
-73 │ }
+```solidity start=65
+function prepareCondition(address oracle, bytes32 questionId, uint outcomeSlotCount) external {
+    // Limit of 256 because we use a partition array that is a number of 256 bits.
+    require(outcomeSlotCount <= 256, "too many outcome slots");
+    require(outcomeSlotCount > 1, "there should be more than one outcome slot");
+    bytes32 conditionId = CTHelpers.getConditionId(oracle, questionId, outcomeSlotCount);
+    require(payoutNumerators[conditionId].length == 0, "condition already prepared");
+    payoutNumerators[conditionId] = new uint[](outcomeSlotCount);
+    emit ConditionPreparation(conditionId, oracle, questionId, outcomeSlotCount);
+}
 ```
 **没有任何权限控制**,任何人都能 prepare 任意 (oracle, questionId, n)。安全性来自"只有那个 oracle 能 report"(实测:test_revert_onlyOracleCanReport_andOnlyOnce,非 oracle 报、重复报、全 0 报都按原文字符串 revert;重复 prepare 报 `condition already prepared`,见 test_revert_redeemBeforeReport_andDoublePrepare)。
 
 ### 3.2 reportPayouts(`:78-97`)
-```solidity
-78 │ function reportPayouts(bytes32 questionId, uint[] calldata payouts) external {
-79 │     uint outcomeSlotCount = payouts.length;
-80 │     require(outcomeSlotCount > 1, "there should be more than one outcome slot");
-81 │     // IMPORTANT, the oracle is enforced to be the sender because it's part of the hash.
-82 │     bytes32 conditionId = CTHelpers.getConditionId(msg.sender, questionId, outcomeSlotCount);
-83 │     require(payoutNumerators[conditionId].length == outcomeSlotCount, "condition not prepared or found");
-84 │     require(payoutDenominator[conditionId] == 0, "payout denominator already set");
-85 │
-86 │     uint den = 0;
-87 │     for (uint i = 0; i < outcomeSlotCount; i++) {
-88 │         uint num = payouts[i];
-89 │         den = den.add(num);
-90 │
-91 │         require(payoutNumerators[conditionId][i] == 0, "payout numerator already set");
-92 │         payoutNumerators[conditionId][i] = num;
-93 │     }
-94 │     require(den > 0, "payout is all zeroes");
-95 │     payoutDenominator[conditionId] = den;
-96 │     emit ConditionResolution(conditionId, msg.sender, questionId, outcomeSlotCount, payoutNumerators[conditionId]);
-97 │ }
+```solidity start=78
+function reportPayouts(bytes32 questionId, uint[] calldata payouts) external {
+    uint outcomeSlotCount = payouts.length;
+    require(outcomeSlotCount > 1, "there should be more than one outcome slot");
+    // IMPORTANT, the oracle is enforced to be the sender because it's part of the hash.
+    bytes32 conditionId = CTHelpers.getConditionId(msg.sender, questionId, outcomeSlotCount);
+    require(payoutNumerators[conditionId].length == outcomeSlotCount, "condition not prepared or found");
+    require(payoutDenominator[conditionId] == 0, "payout denominator already set");
+
+    uint den = 0;
+    for (uint i = 0; i < outcomeSlotCount; i++) {
+        uint num = payouts[i];
+        den = den.add(num);
+
+        require(payoutNumerators[conditionId][i] == 0, "payout numerator already set");
+        payoutNumerators[conditionId][i] = num;
+    }
+    require(den > 0, "payout is all zeroes");
+    payoutDenominator[conditionId] = den;
+    emit ConditionResolution(conditionId, msg.sender, questionId, outcomeSlotCount, payoutNumerators[conditionId]);
+}
 ```
 oracle 的一次性写入:槽数取 `payouts.length`(`:79`);`:82` 用 `msg.sender` 重算 ID;`:84` `payoutDenominator == 0`(只能报一次);`:87-93` 逐槽累加 `den` 并写分子(`:91` 分子必须原为 0);`:94` `den > 0`("payout is all zeroes");`:95` 写入分母。**没有对"分子合法性"的任何检查**——[1,1]、[3,1]、[0,0,7] 都行,只要和 > 0。
 
 ### 3.3 splitPosition(`:105-163`)
-```solidity
-105 │ function splitPosition(
-106 │     IERC20 collateralToken,
-107 │     bytes32 parentCollectionId,
-108 │     bytes32 conditionId,
-109 │     uint[] calldata partition,
-110 │     uint amount
-111 │ ) external {
-112 │     require(partition.length > 1, "got empty or singleton partition");
-113 │     uint outcomeSlotCount = payoutNumerators[conditionId].length;
-114 │     require(outcomeSlotCount > 0, "condition not prepared yet");
-115 │
-116 │     // For a condition with 4 outcomes fullIndexSet's 0b1111; for 5 it's 0b11111...
-117 │     uint fullIndexSet = (1 << outcomeSlotCount) - 1;
-118 │     // freeIndexSet starts as the full collection
-119 │     uint freeIndexSet = fullIndexSet;
-120 │     // This loop checks that all condition sets are disjoint (the same outcome is not part of more than 1 set)
-121 │     uint[] memory positionIds = new uint[](partition.length);
-122 │     uint[] memory amounts = new uint[](partition.length);
-123 │     for (uint i = 0; i < partition.length; i++) {
-124 │         uint indexSet = partition[i];
-125 │         require(indexSet > 0 && indexSet < fullIndexSet, "got invalid index set");
-126 │         require((indexSet & freeIndexSet) == indexSet, "partition not disjoint");
-127 │         freeIndexSet ^= indexSet;
-128 │         positionIds[i] = CTHelpers.getPositionId(collateralToken, CTHelpers.getCollectionId(parentCollectionId, conditionId, indexSet));
-129 │         amounts[i] = amount;
-130 │     }
-131 │
-132 │     if (freeIndexSet == 0) {
-133 │         // Partitioning the full set of outcomes for the condition in this branch
-134 │         if (parentCollectionId == bytes32(0)) {
-135 │             require(collateralToken.transferFrom(msg.sender, address(this), amount), "could not receive collateral tokens");
-136 │         } else {
-137 │             _burn(
-138 │                 msg.sender,
-139 │                 CTHelpers.getPositionId(collateralToken, parentCollectionId),
-140 │                 amount
-141 │             );
-142 │         }
-143 │     } else {
-144 │         // Partitioning a subset of outcomes for the condition in this branch.
-145 │         // For example, for a condition with three outcomes A, B, and C, this branch
-146 │         // allows the splitting of a position $:(A|C) to positions $:(A) and $:(C).
-147 │         _burn(
-148 │             msg.sender,
-149 │             CTHelpers.getPositionId(collateralToken,
-150 │                 CTHelpers.getCollectionId(parentCollectionId, conditionId, fullIndexSet ^ freeIndexSet)),
-151 │             amount
-152 │         );
-153 │     }
-154 │
-155 │     _batchMint(
-156 │         msg.sender,
-157 │         // position ID is the ERC 1155 token ID
-158 │         positionIds,
-159 │         amounts,
-160 │         ""
-161 │     );
-162 │     emit PositionSplit(msg.sender, collateralToken, parentCollectionId, conditionId, partition, amount);
-163 │ }
+```solidity start=105
+function splitPosition(
+    IERC20 collateralToken,
+    bytes32 parentCollectionId,
+    bytes32 conditionId,
+    uint[] calldata partition,
+    uint amount
+) external {
+    require(partition.length > 1, "got empty or singleton partition");
+    uint outcomeSlotCount = payoutNumerators[conditionId].length;
+    require(outcomeSlotCount > 0, "condition not prepared yet");
+
+    // For a condition with 4 outcomes fullIndexSet's 0b1111; for 5 it's 0b11111...
+    uint fullIndexSet = (1 << outcomeSlotCount) - 1;
+    // freeIndexSet starts as the full collection
+    uint freeIndexSet = fullIndexSet;
+    // This loop checks that all condition sets are disjoint (the same outcome is not part of more than 1 set)
+    uint[] memory positionIds = new uint[](partition.length);
+    uint[] memory amounts = new uint[](partition.length);
+    for (uint i = 0; i < partition.length; i++) {
+        uint indexSet = partition[i];
+        require(indexSet > 0 && indexSet < fullIndexSet, "got invalid index set");
+        require((indexSet & freeIndexSet) == indexSet, "partition not disjoint");
+        freeIndexSet ^= indexSet;
+        positionIds[i] = CTHelpers.getPositionId(collateralToken, CTHelpers.getCollectionId(parentCollectionId, conditionId, indexSet));
+        amounts[i] = amount;
+    }
+
+    if (freeIndexSet == 0) {
+        // Partitioning the full set of outcomes for the condition in this branch
+        if (parentCollectionId == bytes32(0)) {
+            require(collateralToken.transferFrom(msg.sender, address(this), amount), "could not receive collateral tokens");
+        } else {
+            _burn(
+                msg.sender,
+                CTHelpers.getPositionId(collateralToken, parentCollectionId),
+                amount
+            );
+        }
+    } else {
+        // Partitioning a subset of outcomes for the condition in this branch.
+        // For example, for a condition with three outcomes A, B, and C, this branch
+        // allows the splitting of a position $:(A|C) to positions $:(A) and $:(C).
+        _burn(
+            msg.sender,
+            CTHelpers.getPositionId(collateralToken,
+                CTHelpers.getCollectionId(parentCollectionId, conditionId, fullIndexSet ^ freeIndexSet)),
+            amount
+        );
+    }
+
+    _batchMint(
+        msg.sender,
+        // position ID is the ERC 1155 token ID
+        positionIds,
+        amounts,
+        ""
+    );
+    emit PositionSplit(msg.sender, collateralToken, parentCollectionId, conditionId, partition, amount);
+}
 ```
 先校验 partition(`:112-130`):至少 2 个元素、每个 indexSet 在 `(0, fullIndexSet)` 内、两两不相交,并同时算出每个目标头寸的 `positionId`。之后看 `freeIndexSet`(没被 partition 覆盖的位)分三个分支:
 
@@ -420,102 +420,102 @@ oracle 的一次性写入:槽数取 `payouts.length`(`:79`);`:82` 用 `msg.sende
 > 一个坑:`partition` 只传 1 个元素会被 `:112` 直接 revert("got empty or singleton partition"),不是"什么都不发生"。实测:everything-solidity/prediction-market/test/CTF.t.sol::test_revert_singletonPartition,原文 revert 字符串即 `got empty or singleton partition`,forge 输出见 [合约实测报告](08-lab-report.md)。
 
 ### 3.4 mergePositions(`:165-216`)
-```solidity
-165 │ function mergePositions(
-166 │     IERC20 collateralToken,
-167 │     bytes32 parentCollectionId,
-168 │     bytes32 conditionId,
-169 │     uint[] calldata partition,
-170 │     uint amount
-171 │ ) external {
-172 │     require(partition.length > 1, "got empty or singleton partition");
-173 │     uint outcomeSlotCount = payoutNumerators[conditionId].length;
-174 │     require(outcomeSlotCount > 0, "condition not prepared yet");
-175 │
-176 │     uint fullIndexSet = (1 << outcomeSlotCount) - 1;
-177 │     uint freeIndexSet = fullIndexSet;
-178 │     uint[] memory positionIds = new uint[](partition.length);
-179 │     uint[] memory amounts = new uint[](partition.length);
-180 │     for (uint i = 0; i < partition.length; i++) {
-181 │         uint indexSet = partition[i];
-182 │         require(indexSet > 0 && indexSet < fullIndexSet, "got invalid index set");
-183 │         require((indexSet & freeIndexSet) == indexSet, "partition not disjoint");
-184 │         freeIndexSet ^= indexSet;
-185 │         positionIds[i] = CTHelpers.getPositionId(collateralToken, CTHelpers.getCollectionId(parentCollectionId, conditionId, indexSet));
-186 │         amounts[i] = amount;
-187 │     }
-188 │     _batchBurn(
-189 │         msg.sender,
-190 │         positionIds,
-191 │         amounts
-192 │     );
-193 │
-194 │     if (freeIndexSet == 0) {
-195 │         if (parentCollectionId == bytes32(0)) {
-196 │             require(collateralToken.transfer(msg.sender, amount), "could not send collateral tokens");
-197 │         } else {
-198 │             _mint(
-199 │                 msg.sender,
-200 │                 CTHelpers.getPositionId(collateralToken, parentCollectionId),
-201 │                 amount,
-202 │                 ""
-203 │             );
-204 │         }
-205 │     } else {
-206 │         _mint(
-207 │             msg.sender,
-208 │             CTHelpers.getPositionId(collateralToken,
-209 │                 CTHelpers.getCollectionId(parentCollectionId, conditionId, fullIndexSet ^ freeIndexSet)),
-210 │             amount,
-211 │             ""
-212 │         );
-213 │     }
-214 │
-215 │     emit PositionsMerge(msg.sender, collateralToken, parentCollectionId, conditionId, partition, amount);
-216 │ }
+```solidity start=165
+function mergePositions(
+    IERC20 collateralToken,
+    bytes32 parentCollectionId,
+    bytes32 conditionId,
+    uint[] calldata partition,
+    uint amount
+) external {
+    require(partition.length > 1, "got empty or singleton partition");
+    uint outcomeSlotCount = payoutNumerators[conditionId].length;
+    require(outcomeSlotCount > 0, "condition not prepared yet");
+
+    uint fullIndexSet = (1 << outcomeSlotCount) - 1;
+    uint freeIndexSet = fullIndexSet;
+    uint[] memory positionIds = new uint[](partition.length);
+    uint[] memory amounts = new uint[](partition.length);
+    for (uint i = 0; i < partition.length; i++) {
+        uint indexSet = partition[i];
+        require(indexSet > 0 && indexSet < fullIndexSet, "got invalid index set");
+        require((indexSet & freeIndexSet) == indexSet, "partition not disjoint");
+        freeIndexSet ^= indexSet;
+        positionIds[i] = CTHelpers.getPositionId(collateralToken, CTHelpers.getCollectionId(parentCollectionId, conditionId, indexSet));
+        amounts[i] = amount;
+    }
+    _batchBurn(
+        msg.sender,
+        positionIds,
+        amounts
+    );
+
+    if (freeIndexSet == 0) {
+        if (parentCollectionId == bytes32(0)) {
+            require(collateralToken.transfer(msg.sender, amount), "could not send collateral tokens");
+        } else {
+            _mint(
+                msg.sender,
+                CTHelpers.getPositionId(collateralToken, parentCollectionId),
+                amount,
+                ""
+            );
+        }
+    } else {
+        _mint(
+            msg.sender,
+            CTHelpers.getPositionId(collateralToken,
+                CTHelpers.getCollectionId(parentCollectionId, conditionId, fullIndexSet ^ freeIndexSet)),
+            amount,
+            ""
+        );
+    }
+
+    emit PositionsMerge(msg.sender, collateralToken, parentCollectionId, conditionId, partition, amount);
+}
 ```
 完全对称:同样的 partition 校验(`:172-187`);**先 `_batchBurn`**(`:188-192`);再按分支还抵押(`:196`)/ 铸父头寸(`:198-204`)/ 铸被合并的子集头寸(`:206-212`)。**merge 不依赖 oracle,任何时候(结算前后)都能用**。
 
 ### 3.5 redeemPositions(`:218-255`)
-```solidity
-218 │ function redeemPositions(IERC20 collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint[] calldata indexSets) external {
-219 │     uint den = payoutDenominator[conditionId];
-220 │     require(den > 0, "result for condition not received yet");
-221 │     uint outcomeSlotCount = payoutNumerators[conditionId].length;
-222 │     require(outcomeSlotCount > 0, "condition not prepared yet");
-223 │
-224 │     uint totalPayout = 0;
-225 │
-226 │     uint fullIndexSet = (1 << outcomeSlotCount) - 1;
-227 │     for (uint i = 0; i < indexSets.length; i++) {
-228 │         uint indexSet = indexSets[i];
-229 │         require(indexSet > 0 && indexSet < fullIndexSet, "got invalid index set");
-230 │         uint positionId = CTHelpers.getPositionId(collateralToken,
-231 │             CTHelpers.getCollectionId(parentCollectionId, conditionId, indexSet));
-232 │
-233 │         uint payoutNumerator = 0;
-234 │         for (uint j = 0; j < outcomeSlotCount; j++) {
-235 │             if (indexSet & (1 << j) != 0) {
-236 │                 payoutNumerator = payoutNumerator.add(payoutNumerators[conditionId][j]);
-237 │             }
-238 │         }
-239 │
-240 │         uint payoutStake = balanceOf(msg.sender, positionId);
-241 │         if (payoutStake > 0) {
-242 │             totalPayout = totalPayout.add(payoutStake.mul(payoutNumerator).div(den));
-243 │             _burn(msg.sender, positionId, payoutStake);
-244 │         }
-245 │     }
-246 │
-247 │     if (totalPayout > 0) {
-248 │         if (parentCollectionId == bytes32(0)) {
-249 │             require(collateralToken.transfer(msg.sender, totalPayout), "could not transfer payout to message sender");
-250 │         } else {
-251 │             _mint(msg.sender, CTHelpers.getPositionId(collateralToken, parentCollectionId), totalPayout, "");
-252 │         }
-253 │     }
-254 │     emit PayoutRedemption(msg.sender, collateralToken, parentCollectionId, conditionId, indexSets, totalPayout);
-255 │ }
+```solidity start=218
+function redeemPositions(IERC20 collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint[] calldata indexSets) external {
+    uint den = payoutDenominator[conditionId];
+    require(den > 0, "result for condition not received yet");
+    uint outcomeSlotCount = payoutNumerators[conditionId].length;
+    require(outcomeSlotCount > 0, "condition not prepared yet");
+
+    uint totalPayout = 0;
+
+    uint fullIndexSet = (1 << outcomeSlotCount) - 1;
+    for (uint i = 0; i < indexSets.length; i++) {
+        uint indexSet = indexSets[i];
+        require(indexSet > 0 && indexSet < fullIndexSet, "got invalid index set");
+        uint positionId = CTHelpers.getPositionId(collateralToken,
+            CTHelpers.getCollectionId(parentCollectionId, conditionId, indexSet));
+
+        uint payoutNumerator = 0;
+        for (uint j = 0; j < outcomeSlotCount; j++) {
+            if (indexSet & (1 << j) != 0) {
+                payoutNumerator = payoutNumerator.add(payoutNumerators[conditionId][j]);
+            }
+        }
+
+        uint payoutStake = balanceOf(msg.sender, positionId);
+        if (payoutStake > 0) {
+            totalPayout = totalPayout.add(payoutStake.mul(payoutNumerator).div(den));
+            _burn(msg.sender, positionId, payoutStake);
+        }
+    }
+
+    if (totalPayout > 0) {
+        if (parentCollectionId == bytes32(0)) {
+            require(collateralToken.transfer(msg.sender, totalPayout), "could not transfer payout to message sender");
+        } else {
+            _mint(msg.sender, CTHelpers.getPositionId(collateralToken, parentCollectionId), totalPayout, "");
+        }
+    }
+    emit PayoutRedemption(msg.sender, collateralToken, parentCollectionId, conditionId, indexSets, totalPayout);
+}
 ```
 `:219-220` 要求已结算(`den > 0`);对每个 indexSet:`:229` 禁止 0 与全集;`:234-238` 累加分子;`:240-244` **读出调用者在该头寸的全部余额**,`totalPayout += balance × 分子 / den`,然后**烧掉**;`:247-253` 顶层(parent==0)转抵押,嵌套则**铸父头寸**(`:251`)。取整是向下整除(`:242`),尾差("灰尘")留在合约里。
 
