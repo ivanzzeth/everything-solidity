@@ -526,6 +526,30 @@ function redeemPositions(IERC20 collateralToken, bytes32 parentCollectionId, byt
 </details>
 
 <details>
+<summary>Opinion 链上版本:和 Gnosis 原版差在哪(实测)</summary>
+
+Opinion(BNB Chain 上的预测市场)部署的 ConditionalTokens 是 Gnosis 原版的变体,合约在 BNB 主网已验证(地址以 `0xAD1a38…` 开头),源码是公开的。我们把它的已验证源码用和原版**同一套 solc 0.5.10 流程**编译,放进同一个 Foundry 测试里逐项对照(`prediction-market/test/CTFOpinionVariant.t.sol`,7 个测试全部通过)。
+
+**相同的部分**:`conditionId` / `collectionId` / `positionId` 的计算(同一组输入得到同一个 positionId,嵌套也一样)、`split` / `merge` / `report` / `redeem` 的行为(用标准的、返回 `bool` 的 USDC)、各处 revert 的文案。也就是说,本章前面讲的 ID 公式和资金流向,对 Opinion 版同样成立。
+
+**不同的部分**有四处,都已实测:
+
+| # | 差异 | 原版 Gnosis | Opinion 版 |
+|---|---|---|---|
+| 1 | `prepareCondition` 的签名 | `(oracle, questionId, outcomeSlotCount)` | 多一个参数:`(oracle, questionId, outcomeSlotCount, collateralToken)`,函数选择器不同,用对方的签名调用会直接 revert |
+| 2 | 条件是否绑定抵押品 | 不绑定:任何 ERC20 都能拿来 `split` 同一个条件,铸出的是**另一套**头寸(因为 `positionId` 里含抵押品地址) | 在 prepare 时把抵押品记进 `conditionCollateral`,用别的代币 `split` 会 revert `collateral token mismatch` |
+| 3 | USDT 风格代币(`transfer` 不返回 `bool`) | `split` 直接 revert | `split` 成功;但 `merge` 和 `redeem` 仍然 revert,头寸换不回抵押品 |
+| 4 | `prepareCondition` 的权限 | 无权限,但没有抵押品可被"绑定" | 无权限 + 抵押品绑定:见下 |
+
+**第 4 点的后果**:任何人都能抢先用同一组 `(oracle, questionId, 2)` 去 prepare,并绑定自己的代币;合法方随后再 prepare 同一个条件会 revert `condition already prepared`,而这个条件已经被永久绑定到抢跑者的代币上,真 USDC 再也无法用于它(实测 `test_diff_frontrunPrepareBindsCollateral`)。缓解办法是让 `questionId` 不可预测(例如拼进创建者地址和随机数),第 03 章里 UMA 适配器把创建者地址拼进问题数据,效果与此类似(不同的人发同一个问题,得到不同的 questionId)。
+
+**第 3 点的原因**:`split` 成功是因为它用的是对无返回值代币也安全的转账库;`merge` / `redeem` 仍是 `require(token.transfer(...))`,对不返回 `bool` 的代币会 revert。这个原因是读源码得出的,**实测只能确认"会 revert"这个现象**。对接时的结论很直接:**如果抵押品是 USDT 这类不返回 `bool` 的代币,在 Opinion 版上存得进去、取不出来**,务必先小额走通 `split → merge → redeem` 全流程。
+
+> 实测范围与局限:artifact 是我们用推定的编译设置(solc 0.5.10、optimizer 开、runs=200,与 Gnosis 官方 truffle 配置一致)编出来的,**没有**和 BscScan 上的链上字节码逐字节比对,元数据哈希也必然不同,所以只能保证 ABI 与行为的对照有效。已验证源码需自行从区块浏览器导出,用 `OPINION_CTF_SRC=<导出目录> node scripts/build-ctf.mjs` 生成 artifact;没有 artifact 时这 7 个测试自动跳过。
+
+</details>
+
+<details>
 <summary>ERC-1155 的理由与安全点(以源码为准,含未能核实项)</summary>
 
 **ERC-1155 的理由**:(1) 一个合约里装得下所有市场的所有头寸,`positionId` 是纯计算出来的 `uint256`,不用为每个结果部署一个 ERC-20;(2) `_batchMint`/`_batchBurn` 让一次 split 的 N 个槽一笔完成(`ERC1155.sol:194-226`;这也是审计问题 3 的优化建议);(3) 交易所只需一次 `setApprovalForAll` 就能操作所有头寸;(4) 抵押品统一由这一个合约持有。代价:ERC-1155 的接收回调(`onERC1155Received`)是**重入面**,而且钱包/DEX 对 1155 的支持不如 ERC-20。

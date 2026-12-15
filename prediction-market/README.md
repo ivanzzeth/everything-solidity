@@ -1,7 +1,7 @@
 # prediction-market:预测市场合约实测
 
 用**真实的预测市场合约源码**(Gnosis ConditionalTokens、Polymarket CTFExchange / NegRiskAdapter / FeeModule)
-跑 Foundry 测试,把「预测市场原理手册」里每个带数字的例子在链上实测一遍。
+跑 Foundry 测试,把`docs/13-prediction-market/` 里每个带数字的例子在链上实测一遍。
 全部本地部署、确定性,不连任何 RPC。**不修改官方源码**,所有适配都写在自己的测试与辅助合约里。
 
 ```bash
@@ -77,11 +77,11 @@ prediction-market/
 └── artifacts/ctf/ConditionalTokens.json
 ```
 
-## 测试与手册的对应
+## 测试与文章的对应
 
-对应的文章在 `docs/13-prediction-market/`。「期望值」一列的数字取自手册里的 Python 验算,测试里是**断言**(不一致就红),同时 `console2.log` 打印。
+对应的文章在 `docs/13-prediction-market/`。「期望值」一列的数字取自文章里的 Python 验算,测试里是**断言**(不一致就红),同时 `console2.log` 打印。
 
-| 测试 | 对应手册 | 验证的数字 |
+| 测试 | 对应文章章节 | 验证的数字 |
 | --- | --- | --- |
 | `CTF.t.sol::test_ids_matchManualPython` | 02 §4.1 | oracle=0x7099…79C8、questionId=keccak256(问题串)、抵押品 USDC.e:conditionId `0x34c87ef0…229b`、Yes collection `0x0f7088d5…7cf4`、positionId(Yes) `0xd776dc53…dd9c`、positionId(No) `0x0bda319e…2588` |
 | `test_collectionId_officialDocVector` | 02 §4(脚本自检) | 官方 developer-guide 的 (A\|B) 集合 ID `0x229b067e…a3d5` |
@@ -123,8 +123,8 @@ prediction-market/
    `ctf-exchange@2745c30` 与 `exchange-fee-module@9abb8cd`,与本工程固定的版本不同,见 lab-report);ERC-1271 签名;`fillOrder`/`fillOrders`。
 3. **Proxy / Safe 工厂是替身**(`MockFactories.sol`):交易所只用「implementation + 工厂地址」按 CREATE2 公式**推导**钱包地址,从不要求该地址有代码,
    所以测试里推导出的地址无代码,用 `vm.prank` 代它授权。没有使用 Polygon 真实的工厂地址。
-4. **ECDSA 签名字节与手册 Python 不同**:同一个 orderHash,Foundry 的 `vm.sign` 与手册 Python 选的随机数 k 不同,(r,s) 不同;
-   测试里验证了**手册里那组签名在 EVM 里 `ecrecover` 同样还原出 maker**,所以不是不一致。
+4. **ECDSA 签名字节与文章里的 Python 不同**:同一个 orderHash,Foundry 的 `vm.sign` 与文章里 Python 选的随机数 k 不同,(r,s) 不同;
+   测试里验证了**文章里那组签名在 EVM 里 `ecrecover` 同样还原出 maker**,所以不是不一致。
 5. Opinion 版 artifact 未与 BscScan 上的链上字节码比对(无网络访问主网);编译设置按 Gnosis 官方 truffle 配置(optimizer runs=200)推定,
    元数据哈希与实际部署必然不同,只能保证 ABI 与行为对照有效。
 6. 测试里的私钥都是 `vm.addr(固定数字)` 的派生(0xA11CE、0xB0B),仅限测试;仓库里没有任何真实私钥。

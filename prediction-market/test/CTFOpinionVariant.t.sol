@@ -51,7 +51,7 @@ contract CTFOpinionVariantTest is Base {
         }
         bytes32 yes = gn.getCollectionId(bytes32(0), cond, 1);
         assertEq(op.getPositionId(USDC_E, yes), gn.getPositionId(USDC_E, yes), "positionId");
-        // 与手册 Python / Gnosis 实测同一个 positionId(Yes)
+        // 与文档里 Python 验算 / Gnosis 实测是同一个 positionId(Yes)
         assertEq(op.getPositionId(USDC_E, yes), 0xd776dc53ce64ace9c117dda7b43c1aa218e87262cc8bd9b93f3fc17c30cbdd9c);
         // 嵌套
         bytes32 cond2 = gn.getConditionId(ORACLE, keccak256("eth"), 2);
