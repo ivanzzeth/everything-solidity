@@ -532,18 +532,54 @@ Opinion(BNB Chain 上的预测市场)部署的 ConditionalTokens 是 Gnosis 原�
 
 **相同的部分**:`conditionId` / `collectionId` / `positionId` 的计算(同一组输入得到同一个 positionId,嵌套也一样)、`split` / `merge` / `report` / `redeem` 的行为(用标准的、返回 `bool` 的 USDC)、各处 revert 的文案。也就是说,本章前面讲的 ID 公式和资金流向,对 Opinion 版同样成立。
 
-**不同的部分**有四处,都已实测:
+**改了什么**:把 Opinion 版的已验证源码和 Gnosis 原版逐行对比,**改动很小,可以归成四类**(下面的行号是 Opinion 版源码里的真实行号):
+
+① 新增一个映射,记录"每个条件绑定的抵押品":
+
+```solidity start=65
+mapping(bytes32 => address) public conditionCollateral;
+```
+
+② `prepareCondition` 多了第四个参数,并在 prepare 时写入绑定:
+
+```solidity start=71
+function prepareCondition(address oracle, bytes32 questionId, uint outcomeSlotCount, IERC20 collateralToken) external {
+```
+```solidity start=78
+conditionCollateral[conditionId] = address(collateralToken);
+```
+
+③ `splitPosition`、`mergePositions`、`redeemPositions` 三个函数开头各加一行检查,抵押品必须和绑定的一致(三处的代码一模一样,行号分别是 `:122`、`:183`、`:232`):
+
+```solidity start=122
+require(conditionCollateral[conditionId] == address(collateralToken), "collateral token mismatch");
+```
+
+④ `splitPosition` 收取抵押品时,把原版的 `require(collateralToken.transferFrom(...))` 换成了 `SafeTransferLib.safeTransferFrom`:
+
+```solidity start=143
+SafeTransferLib.safeTransferFrom(ERC20(address(collateralToken)), msg.sender, address(this), amount);
+```
+
+此外只有文件头的 pragma(`^0.5.1` 放宽为 `>=0.5.1`)、许可证声明和两行 `import`;其余(ID 计算、burn / mint 顺序、`reportPayouts`、赎回算术)与原版逐行相同。
+
+**为什么这么改**:源码里**没有任何注释**,我也没有找到 Opinion 的公开说明,所以下面是依据代码行为做的**推断**,不是官方解释。
+
+- **绑定抵押品(① ② ③)**:原版里,同一个条件可以用任意 ERC20 去 `split`,每种抵押品铸出的是**一套不同的头寸**(`positionId` 里含抵押品地址)。对一个只认 `conditionId` 的交易所或前端来说,"这个条件的 Yes 头寸"就变得含糊:有人用一文不值的代币也能铸出一套看起来一样的 Yes/No。绑定之后,**一个条件只对应一种抵押品、一套头寸**,`conditionId` 就足以确定"这个市场用什么钱结算"。这是我认为最可能的动机。代价是第 4 点:prepare 仍然无权限,所以谁先 prepare 谁说了算。
+- **换成 `SafeTransferLib`(④)**:目的看上去是让不返回 `bool` 的代币(USDT 风格)也能存进来。但**只改了存入这一处**:`mergePositions` 和 `redeemPositions` 取出抵押品时用的还是原版的 `require(token.transfer(...))`,所以对这类代币存得进、取不出(见下面第 3 点的实测)。这更像一次**没改完整**的修改,而不是有意为之的限制;这一点同样是推断。
+
+**四处行为差异的实测对照**(`prediction-market/test/CTFOpinionVariant.t.sol`):
 
 | # | 差异 | 原版 Gnosis | Opinion 版 |
 |---|---|---|---|
-| 1 | `prepareCondition` 的签名 | `(oracle, questionId, outcomeSlotCount)` | 多一个参数:`(oracle, questionId, outcomeSlotCount, collateralToken)`,函数选择器不同,用对方的签名调用会直接 revert |
-| 2 | 条件是否绑定抵押品 | 不绑定:任何 ERC20 都能拿来 `split` 同一个条件,铸出的是**另一套**头寸(因为 `positionId` 里含抵押品地址) | 在 prepare 时把抵押品记进 `conditionCollateral`,用别的代币 `split` 会 revert `collateral token mismatch` |
+| 1 | `prepareCondition` 的签名 | `(oracle, questionId, outcomeSlotCount)` | 多一个参数 `collateralToken`,函数选择器不同,用对方的签名调用会直接 revert |
+| 2 | 条件是否绑定抵押品 | 不绑定:任何 ERC20 都能 `split` 同一个条件,铸出**另一套**头寸 | 绑定;用别的代币 `split` 会 revert `collateral token mismatch`(源码里 `merge`、`redeem` 同样检查,实测覆盖了 `split`) |
 | 3 | USDT 风格代币(`transfer` 不返回 `bool`) | `split` 直接 revert | `split` 成功;但 `merge` 和 `redeem` 仍然 revert,头寸换不回抵押品 |
 | 4 | `prepareCondition` 的权限 | 无权限,但没有抵押品可被"绑定" | 无权限 + 抵押品绑定:见下 |
 
-**第 4 点的后果**:任何人都能抢先用同一组 `(oracle, questionId, 2)` 去 prepare,并绑定自己的代币;合法方随后再 prepare 同一个条件会 revert `condition already prepared`,而这个条件已经被永久绑定到抢跑者的代币上,真 USDC 再也无法用于它(实测 `test_diff_frontrunPrepareBindsCollateral`)。缓解办法是让 `questionId` 不可预测(例如拼进创建者地址和随机数),第 03 章里 UMA 适配器把创建者地址拼进问题数据,效果与此类似(不同的人发同一个问题,得到不同的 questionId)。
+**第 4 点的后果**:任何人都能抢先用同一组 `(oracle, questionId, 2)` 去 prepare,并绑定自己的代币;合法方随后再 prepare 同一个条件会 revert `condition already prepared`,而这个条件已经被永久绑定到抢跑者的代币上,真 USDC 再也无法用于它(实测 `test_diff_frontrunPrepareBindsCollateral`)。缓解办法是让 `questionId` 不可预测(例如拼进创建者地址和随机数);第 03 章里 UMA 适配器把创建者地址拼进问题数据,效果与此类似(不同的人发同一个问题,得到不同的 questionId)。
 
-**第 3 点的原因**:`split` 成功是因为它用的是对无返回值代币也安全的转账库;`merge` / `redeem` 仍是 `require(token.transfer(...))`,对不返回 `bool` 的代币会 revert。这个原因是读源码得出的,**实测只能确认"会 revert"这个现象**。对接时的结论很直接:**如果抵押品是 USDT 这类不返回 `bool` 的代币,在 Opinion 版上存得进去、取不出来**,务必先小额走通 `split → merge → redeem` 全流程。
+**第 3 点的对接结论**:**如果抵押品是 USDT 这类不返回 `bool` 的代币,在 Opinion 版上存得进去、取不出来**,务必先小额走通 `split → merge → redeem` 全流程。实测只能确认"会 revert"这个现象,原因(`merge` / `redeem` 没改)来自上面的读源码。
 
 > 实测范围与局限:artifact 是我们用推定的编译设置(solc 0.5.10、optimizer 开、runs=200,与 Gnosis 官方 truffle 配置一致)编出来的,**没有**和 BscScan 上的链上字节码逐字节比对,元数据哈希也必然不同,所以只能保证 ABI 与行为的对照有效。已验证源码需自行从区块浏览器导出,用 `OPINION_CTF_SRC=<导出目录> node scripts/build-ctf.mjs` 生成 artifact;没有 artifact 时这 7 个测试自动跳过。
 
