@@ -220,6 +220,54 @@ SELL 200bps 价 0.05/0.25/0.50/0.75/0.95: 费 0.1 / 0.5 / 1.0 / 0.5 / 0.1
 
 </details>
 
+<details>
+<summary>Opinion 链上 FeeManager:和 Polymarket 公式差在哪(据链上已验证源码)</summary>
+
+Opinion 在 BNB Chain 上部署了一个独立的 `CTFExchangeFeeManager`,源码已在区块浏览器验证(合约地址以 `0xC9063D…` 开头)。它和上面讲的 Polymarket 方案是**同一个问题的两种解法**:Polymarket 让订单签一个费率上限、运营方事后退款;Opinion 把费率配置、折扣、返佣都放在链上合约里,估算和结算用同一套公式。
+
+> 范围说明:下面只依据这份**已验证的链上源码**。本仓的 Foundry 工程没有收录它,所以本节的数字是对公式的**手算**(已用脚本复算),没有在 Opinion 合约上跑过。
+
+**1. 费率公式不同**
+
+Polymarket 的 `calculateFee` 买卖两边公式不同(买单收代币、卖单收抵押品,见上文第三节)。Opinion 的 `_calculateBaseFee` 买卖统一成一条:
+
+```solidity start=131
+fee = feeRateBps * price * (ONE - price) * outcomeTokens / (BPS_DIVISOR * ONE * ONE);
+```
+
+即 `费 = 费率 × p × (1−p) × 份数`。它在 p=0.5 时最大,向 0 和 1 两端平滑降到 0。Polymarket 用的是 `min(p, 1−p)`,两端是折线,峰值在 0.5。
+
+带数字走一遍(费率 200 bps,100 份):
+
+| 价格 p | Opinion `r·p·(1−p)·t` | Polymarket 卖单 `r·min(p,1−p)·t` |
+|---|---|---|
+| 0.5 | 0.5 | 1.0 |
+| 0.4 | 0.48 | 0.8 |
+| 0.2 | 0.32 | 0.4 |
+| 0.9 | 0.18 | 0.2 |
+
+两列的量纲都按"每 100 份"口算,只能比形状,别直接比绝对值:Polymarket 买单收的是代币,Opinion 按抵押品口径估算。
+
+**2. 只对"收到抵押品"的一方收费**
+
+`_estimateMakerFeeWithCollateral` 先判断这位 maker 收到的是什么:收到抵押品才按 maker 费率收费;收到条件代币则费用为 0(源码注释:`Maker receives conditional tokens - no fee`)。也就是说费用总是从抵押品这一侧扣,不再出现 Polymarket 那种"买单扣代币"的口径。
+
+**3. 折扣与返佣是链上规则**
+
+`computeFees` 的顺序是:先应用运营方给的折扣,再叠加用户等级折扣和推荐折扣,最后套最低费用保护(`finalFee = discounted < minFee ? minFee : discounted`)。推荐人返佣按"折扣后、套最低费用之前"的金额计算。
+
+**4. 费率上限从 10% 放宽到 40%**
+
+Polymarket 的 `MAX_FEE_RATE_BIPS = 1000`(10%);Opinion 的同名常量是 `4000`(40%)。`updateFeeRateSettings` 会拒绝超过这个上限的 maker / taker 费率。
+
+**5. 按 tokenId 配置**
+
+费率存在 `feeRateSettings[tokenId]` 里,结构是 `{makerFeeRateBps, takerFeeRateBps, enabled, minFeeAmount}`。开启后用配置值估算,未开启则沿用订单里签的 `feeRateBps`。
+
+**读法提醒**:这是一份"链上费用估算 + 折扣"合约,它怎么接进撮合结算的完整路径(Exchange 主合约如何调用它)不在这份源码里,本节不展开。
+
+</details>
+
 ## 主旨
 
 用户签的是费用**上限**，运营方用 FeeModule 事后退到它想收的数；NegRisk 版只是让这一切在「ctf 是 Adapter」的前提下还能转账。

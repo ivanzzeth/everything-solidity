@@ -746,6 +746,41 @@ for nm, side, mk, tk, toks in [("买 100 A @0.50", BUY, 50, 100, 100), ("卖 100
 
 </details>
 
+<details>
+<summary>Opinion 的 Exchange:公开资料能确认哪些改动</summary>
+
+> 范围说明:Opinion 的 Exchange 主合约源码,我没有找到可以逐行引用的公开版本,所以这里**不做源码逐行对比**。下面只写三类公开资料能确认的事:链上已验证合约的片段、两家审计机构的公开报告里写明的事实。凡是推断,都标了"推断"。
+
+**起点是 Polymarket `ctf-exchange` 的哪个版本**
+
+Zellic 2024 年 10 月的报告写明,这是一次 **diff 审计**:把 Opinion 的 `ctf-exchange` 和 Polymarket `ctf-exchange` 的 `2745c30` 提交对照。`2745c30` 就是上文版本提醒里说的"还没有 `POLY_1271` 的那一版"。
+
+所以 Opinion 的 `SignatureType` 只有三种(`EOA`、`OLAB_PROXY`、`OLAB_GNOSIS_SAFE`,见其链上已验证的 `OrderStructs.sol`),缺少 `POLY_1271`,**不是删掉的,而是基线本来就没有**。另外,代理钱包和 Safe 的工厂辅助库换成了自家版本(审计范围清单里的 `OLABProxyLib`、`OLABSafeLib`、`OLABFactoryHelper`)。订单 12 个字段和 `ORDER_TYPEHASH` 与上游一致。
+
+**审计里写明、对应到 Exchange 的改动**
+
+| 来源 | 项 | 内容 | 状态 |
+|---|---|---|---|
+| ScaleBit 2024-11 | TRA-1(Major) | `fillOrder` 路径下,`makingAmount` 很小时 `takingAmount` 向下取整为 0,maker 付出代币却收不到钱 | 修复方式是**删除 `fillOrder` 入口**,只保留 `matchOrders` |
+| ScaleBit 2024-11 | TRA-2(Minor) | 没有检查 `fillAmount > 0`,operator 可能被迫为空成交付 gas | 已修,由链下校验 |
+| ScaleBit 2024-11 | CHE-1(Minor) | `feeRateBps == 0` 时整单免费 | 已修,由链下校验最低费率 |
+| ScaleBit 2025-10 | INM-1(Medium) | `incrementNonce` 无限制,maker 可在 operator 提交前抬高 nonce,令 `matchOrders` 回滚 | 已修 |
+| ScaleBit 2025-10 | TRA-2(Medium) | `taking` 按合约余额回填,maker 订单数组不完整时成交价失真 | 已修 |
+| ScaleBit 2025-10 | TRA-3(Medium) | `_validateTaker` 拿 `msg.sender`(此处是 operator)比对 taker,校验对象错位 | 已修 |
+| ScaleBit 2025-10 | TRA-4(Minor) | `_executeMatch` 没校验 `makerOrders` 与 `makerFillAmounts` 长度一致 | 已修 |
+
+从这张表能看到一个规律:**`fillOrder`(用户直接对 operator 成交)被删掉后,整个 Exchange 只剩"operator 调 `matchOrders`"这一个入口**。上文第一节讲的"订单是签名、成交才上链"的信任模型,在这个版本里更集中地落在 operator 身上。
+
+**一个值得单独点出来的设计:费用与撮合分离**
+
+[07 章](07-fee-module.md) 里,Opinion 的 `CTFExchangeFeeManager` 把折扣、等级、推荐返佣放在独立合约里。审计范围里的 `UserTierStructs`、`ReferralStructs` 说明这些结构也进了 Exchange 的库代码。这属于 Polymarket 上游没有的功能层。
+
+**为什么这么改(推断)**:删 `fillOrder` 和增加输入校验,是把"用户可以直接调用的入口"收窄到"只有 operator 可以调用",把风险从合约搬到后端校验;换成自家钱包库,是因为用户钱包由 Opinion 自己的工厂部署,地址推导必须和自家工厂的 CREATE2 参数一致。这两条都是根据代码行为的推测,不是官方说明。
+
+**没能核实的**:主网 Exchange 的验签归属校验是否与上游完全一致,我没有主网源码可对。读自家合约时,验签这一步(`verifyEOASignature` 是否同时要求 `signer == maker`;代理钱包与 Safe 是否仍用 CREATE2 反推归属)最值得先看。
+
+</details>
+
 ## 八、一句话主旨
 
 Exchange 只做三件事:**验签名、按签名价记账、原子交换**,其余(撮合、排序、撤单)都在链下;MINT/MERGE 靠 A + A' = 1 把 YES 簿和 NO 簿合成一本。
