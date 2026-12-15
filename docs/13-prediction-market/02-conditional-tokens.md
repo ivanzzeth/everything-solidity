@@ -2,30 +2,156 @@
 authors: [ivanzzeth]
 created: 2026-12-15
 status: stable
-description: "ConditionalTokens 框架"
+description: "ConditionalTokens 框架:拆分与合并、分子除以分母的赎回算术、三层 ID,带可玩的账户模拟器"
 ---
 
-# ConditionalTokens 框架:三个 ID、五个函数、一张守恒账
+# ConditionalTokens 框架:100 块钱怎么变成"一整套结果代币"
 
 > 源码:`prediction-market/lib/conditional-tokens-contracts`(v1.0.3,`pragma solidity ^0.5.1`)。下文行号默认指 `contracts/ConditionalTokens.sol`,`CTHelpers.sol` 与 `ERC1155/ERC1155.sol` 会写全名。
 
-## 0. 钩子
+## 钩子:你买的那个 token 到底是什么
 
-链上看到一个 ERC-1155 的 `tokenId = 0xd776…dd9c`,能说出它是哪个问题的 Yes 吗?**不能**——它是两层 keccak 加一次椭圆曲线运算的结果,只能正推、不能反推,必须靠 `ConditionPreparation` 等事件建索引。
+你在预测市场花 60 USDC 买了 100 个 "Yes"。钱去哪儿了?那 100 个 Yes 是什么?如果最后"Yes"没赢,它们为什么刚好值 0?如果出现平局,它们又为什么值 0.5?
 
-真正的问题是:**这个合约怎么用三个 ID 表达"哪个问题 / 哪些结果算赢 / 用什么抵押",还能让"先拆 A 再拆 X"和"先拆 X 再拆 A"得到同一个 token?** 这一章从零把它推出来。
+链上你只会看到一个 ERC-1155 的 `tokenId = 0xd776…dd9c`。它是两层 keccak 外加一次椭圆曲线运算的结果,只能正着算、不能反着查。它背后到底是哪个问题的 Yes?只能靠事件建索引。
 
-## 1. 直觉:三层"身份证"
+这一篇就拆这个合约(ConditionalTokens,简称 CTF,Conditional Token Framework 的缩写)。读完你会明白:**钱是怎么被"拆"成结果代币的、怎么"合"回来、结算时按什么算术分钱**,以及它用哪三个 ID 给每个代币上户口。
+
+## 一、先看钱:拆分 split 与合并 merge
+
+### 带数字走一遍:100 USDC 的一次来回
+
+市场问题:"BTC 年底会不会涨到 10 万?"有两个结果,Yes 和 No。你有 100 USDC。
+
+1. **拆分(split)**:你把 100 USDC 交给合约。合约把它锁起来,同时给你 **100 个 Yes 和 100 个 No**。
+2. 你的账:钱包 0 USDC,合约里锁着 100 USDC,你手里 100 Yes + 100 No。
+3. **合并(merge)**:你把 100 Yes 和 100 No 一起还给合约,合约烧掉它们,退你 100 USDC。回到起点。
+
+```mermaid
+flowchart LR
+  W["钱包<br/>100 USDC"] -->|"split 100"| V["合约金库<br/>锁定 100 USDC"]
+  V -->|"铸造"| T["你手里<br/>100 Yes + 100 No"]
+  T -->|"merge 100<br/>烧掉一整套"| V
+  V -->|"退回"| W
+```
+
+为什么一套 Yes + No 刚好值 1 USDC?因为不管结局如何,两个里**恰有一个**兑付 1 USDC、另一个兑付 0(平局的情形在下一节)。所以"一整套"在任何结局下都值同样多的钱,合约才敢放心收 1 USDC、铸一套。
+
+> 类比到此为止:"拆分"像把 100 元换成一张 Yes 券加一张 No 券。成立的地方是:一套券总值恒定,还能换回。会误导的地方:现实里的券不会在结算后按比例变成零碎的分数,而这里会(下一节的平局)。
+
+两条要记住的规则:
+
+- **split 要花钱,merge 会还钱,而且 merge 不依赖预言机**,结算前后随时能做。
+- **持有完整的一套,就永远能拿回本金**,即使预言机迟迟不报结果。
+
+## 二、结算:预言机怎么宣布、代币怎么兑现
+
+预言机(oracle,负责宣布结果的那个地址)用一个**分子向量**宣布结果。例如二元市场:
+
+- `[1,0]`:Yes 赢
+- `[0,1]`:No 赢
+- `[1,1]`:平局
+
+每个代币的赎回公式只有一条:
+
+**赎回额 = 你的余额 × 该结果的分子 ÷ 分母(分母 = 所有分子之和),向下取整**
+
+### 带数字走一遍:持 100 个代币
+
+| oracle 报告 | 分母 | 持 100 Yes | 持 100 No |
+|---|---|---|---|
+| `[1,0]` Yes 赢 | 1 | 100 × 1 / 1 = 100 | 100 × 0 / 1 = 0 |
+| `[0,1]` No 赢 | 1 | 0 | 100 |
+| `[1,1]` 平局 | 2 | 100 × 1 / 2 = 50 | 50 |
+| `[3,1]` 部分赔付 | 4 | 100 × 3 / 4 = 75 | 100 × 1 / 4 = 25 |
+
+每一行 Yes 和 No 合计仍是 100,这就是为什么抵押品刚好够分。
+
+> 实测:everything-solidity/prediction-market/test/CTF.t.sol::test_redeem_equalSplit_1_1、test_redeem_partial_3_1、test_redeem_winnerTakesAll(`[1,1]`→50/50、`[3,1]`→75/25、`[1,0]`/`[0,1]`→100/0),forge 输出见 [合约实测报告](08-lab-report.md)。
+
+### 三个结果与"灰尘"
+
+三结果市场(A、B、C),预言机报 `[1,1,1]`,三方打平。分母 = 3。你持 100 个 A:100 × 1 / 3 = 33.33…,**向下取整得 33**。
+
+假设你拆了 100 份,A、B、C 各 100,全部赎回:33 + 33 + 33 = 99。合约里剩 1 个单位,这个零头叫"灰尘(dust)",永远留在合约里,而不是多发给你。向下取整保证合约**永远不会多付**。
+
+按真实精度看(USDC 的最小单位 1e-6):100 USDC = 1e8 个单位,每份得 33333333 单位 = 33.333333 USDC,三份合计留 1 个单位。
+
+> 实测:everything-solidity/prediction-market/test/CTF.t.sol::test_redeem_threeOutcomes_1_1_1(原始单位 33;按 100 USDC = 1e8 单位算是 33.333333 USDC,三份合计留 1 个单位的灰尘在合约里),forge 输出见 [合约实测报告](08-lab-report.md)。
+
+```mermaid
+flowchart LR
+  A["prepareCondition<br/>开一个条件,定下有几个结果"] --> B["split / merge<br/>钱与代币互换,随时可做"]
+  B --> C["reportPayouts<br/>预言机一次性写分子"]
+  C --> D["redeemPositions<br/>余额 x 分子 / 分母,向下取整"]
+  B -->|"持有完整一套,随时 merge 取回抵押"| B
+```
+
+## 三、三层"身份证":代币怎么上户口
+
+每个结果代币要有一个全局唯一的编号。CTF 用三层 ID 逐层叠出来:
 
 | 层 | 回答的问题 | 例子 |
 |---|---|---|
 | `conditionId` 条件 | 谁来判?判哪个问题?有几个选项? | "oracle=0x7099…,问题=BTC>10万,2 个选项" |
-| `collectionId` 结果集合 | 哪几个选项算"赢"? | "Yes" = {槽0};"A 或 B" = {槽0, 槽1} |
-| `positionId` 头寸 | 用哪种抵押品兑现? | "以 USDC 为抵押的 Yes" ← 这才是能转账的 ERC-1155 tokenId |
+| `collectionId` 结果集合 | 哪几个选项算"赢"? | "Yes" = 槽0;"A 或 B" = 槽0 和槽1 |
+| `positionId` 头寸 | 用哪种抵押品兑现? | "以 USDC 为抵押的 Yes",这才是能转账的 ERC-1155 tokenId |
 
-> 类比到此为止:这不是"身份证→户口→银行卡"那种层级包含关系。`collectionId` 之间还能**跨条件相加**(下面的椭圆曲线),形成 DAG,而不是一棵树。
+"哪几个选项算赢"用**位掩码(indexSet)**表示:槽 j 对应第 j 位。Yes=槽0=`0b01`=1,No=槽1=`0b10`=2;三结果时 A=1、B=2、C=4,"A 或 B"=`0b011`=3。
 
-## 2. 从零推导
+```mermaid
+flowchart LR
+  O["oracle 地址"] --> C["conditionId"]
+  Q["questionId"] --> C
+  N["outcomeSlotCount"] --> C
+  C --> K["collectionId"]
+  I["indexSet 位掩码"] --> K
+  PA["parentCollectionId 可为 0"] -->|"椭圆曲线点加"| K
+  K --> PO["positionId"]
+  T["collateral 抵押 ERC-20"] --> PO
+  PO --> E["ERC-1155 tokenId"]
+```
+
+同一个 collection 配不同抵押品是**不同**头寸,互不兼容。
+
+> 类比到此为止:这不是"身份证→户口→银行卡"那种层级包含关系。`collectionId` 之间还能**跨条件相加**(椭圆曲线,折叠块里有推导),形成一张有向无环图(DAG),而不是一棵树。
+
+## 四、动手玩:一个会守恒的账户
+
+下面模拟一个账户:你有 100 USDC,可以选 2 个或 3 个结果。试着拆分、合并、让预言机宣布结果,再赎回。右上方的守恒校验会一直告诉你钱总量变没变。
+
+```interactive type="ctf-split-merge-lab"
+```
+
+试一试:
+
+1. 选 2 个结果,拆 40 份。应该看到 Yes、No 各 40,钱包剩 60,合约锁 40,"钱包 + 抵押"仍是 100 / 100。
+2. 选 3 个结果,拆 100 份,预言机宣布"三方平局 [1,1,1]",再点赎回。你会拿回 99,合约里留 1,正是上面的灰尘。
+3. 结算后再宣布一次结果,会被拒绝(只能报一次),但点 merge 依然成功:取回抵押不依赖预言机。
+
+## 五、应用:能用在哪儿
+
+### 金融与投资:一整套 = 1 USDC 带来的套利
+
+因为一套 Yes + No 恒值 1 USDC,两个代币的市场价之和被"拉向 1"。偏离就有人套利(下面忽略手续费与滑点):
+
+- **和小于 1**:Yes 卖 0.62、No 卖 0.35,合计 0.97。买 100 套花 97 USDC,merge 取回 100 USDC,赚 3 USDC。
+- **和大于 1**:Yes 买 0.65、No 买 0.38,合计 1.03。split 100 USDC 得 100 套,两边卖出共得 103 USDC,赚 3 USDC。
+
+做市商也用 split 备货:拆 1000 USDC 手里就同时有 1000 Yes 和 1000 No,两边都能挂单。比如把 1000 Yes 以 0.6 卖掉得 600 USDC,手里剩 1000 No,净成本 1000 - 600 = 400,相当于以 0.40 持有 No。
+
+再看一次平局下的盈亏:你以 0.3 买了 100 个 No,花 30 USDC。若预言机报 `[1,1]`,赎回 50,净赚 20。
+
+### 软件工程:对接与测试
+
+- **没法反查 tokenId**:链上只有 `0xd776…dd9c`,你得监听 `ConditionPreparation` 等事件,自己建"tokenId → 市场/结果"的索引。
+- **精度测试**:对接赎回时,别用浮点。用最小单位的整数算,并断言"三结果打平时合计比抵押少 1 个单位"这类灰尘行为。
+- **状态机**:合约靠两个映射当状态:分子数组长度非 0 表示"已 prepare",分母非 0 表示"已结算"。写客户端时按这两个状态判断能做什么操作。
+
+## 六、更深一层(折叠,想看再点)
+
+<details>
+<summary>推导:三层 ID 为什么这么设计(conditionId / indexSet / collectionId 椭圆曲线 / positionId)</summary>
 
 ### 2.1 conditionId:把"谁有权报结果"写进身份里
 
@@ -74,46 +200,15 @@ description: "ConditionalTokens 框架"
 
 `positionId = keccak256(abi.encodePacked(collateralToken, collectionId))`(`CTHelpers.sol:429-431`),直接当 ERC-1155 的 `tokenId`。**同一个 collection 配不同抵押品是不同头寸**,互不兼容、不能互换。
 
-### 2.5 整体:一张 DAG,价值是乘积
 
-头寸 `$:(A|B)&(LO)` 同时依赖两个条件,价值 = 两个集合各自"赢了没"的乘积(两个都赢才是 1)。拆分往"更深"走(`parentCollectionId != 0`),合并往"更浅"走。
+#### 整体:一张 DAG,价值是乘积
 
-## 3. 对照源码:五个函数
+一个头寸可以同时依赖两个条件,例如"条件1 选 (A|B) 且条件2 选 (L|O)"。价值 = 两个集合各自"赢了没"的乘积,两个都赢才是 1。拆分往"更深"走(`parentCollectionId != 0`),合并往"更浅"走。
 
-> 先读两个映射(`:57`、`:59`):`payoutNumerators[conditionId]` 是分子数组,**长度 = 槽数,长度非 0 就代表"已 prepare"**;`payoutDenominator[conditionId]` **非 0 就代表"已结算"**。整个合约靠这两个变量当状态机。
+</details>
 
-### 3.1 prepareCondition(`:65-73`)
-```solidity
-require(outcomeSlotCount <= 256, "too many outcome slots");        // :67
-require(outcomeSlotCount > 1, "there should be more than one outcome slot"); // :68
-require(payoutNumerators[conditionId].length == 0, "condition already prepared"); // :70
-payoutNumerators[conditionId] = new uint[](outcomeSlotCount);       // :71
-```
-**没有任何权限控制**,任何人都能 prepare 任意 (oracle, questionId, n)。安全性来自"只有那个 oracle 能 report"(实测:test_revert_onlyOracleCanReport_andOnlyOnce,非 oracle 报、重复报、全 0 报都按原文字符串 revert;重复 prepare 报 `condition already prepared`,见 test_revert_redeemBeforeReport_andDoublePrepare)。
-
-### 3.2 reportPayouts(`:78-97`)
-oracle 的一次性写入:槽数取 `payouts.length`(`:79`);`:82` 用 `msg.sender` 重算 ID;`:84` `payoutDenominator == 0`(只能报一次);`:87-93` 逐槽累加 `den` 并写分子(`:91` 分子必须原为 0);`:94` `den > 0`("payout is all zeroes");`:95` 写入分母。**没有对"分子合法性"的任何检查**——[1,1]、[3,1]、[0,0,7] 都行,只要和 > 0。
-
-### 3.3 splitPosition(`:105-163`)
-先校验 partition(`:112-130`):至少 2 个元素、每个 indexSet 在 `(0, fullIndexSet)` 内、两两不相交,并同时算出每个目标头寸的 `positionId`。之后看 `freeIndexSet`(没被 partition 覆盖的位)分三个分支:
-
-| 分支 | 条件 | 动作 |
-|---|---|---|
-| ① 切全集、顶层 | `freeIndexSet == 0 && parent == 0`(`:132-135`) | `transferFrom` 拉 `amount` 抵押进合约 |
-| ② 切全集、嵌套 | `freeIndexSet == 0 && parent != 0`(`:136-142`) | 烧掉 `amount` 个**父头寸** |
-| ③ 只切子集 | `freeIndexSet != 0`(`:143-153`) | 烧掉 `fullIndexSet ^ freeIndexSet`(被切的那个子集)对应的头寸,例:把 `(A|C)` 切成 `(A)` 和 `(C)` |
-
-最后 `_batchMint` 给 partition 里每个目标头寸各铸 `amount`(`:155-161`)。**先 burn / 收抵押,后 mint**,顺序不能反(见 §6)。守恒:抵押 `amount` → 每个槽各 `amount`;一对在任何结局下合计值 `amount`。
-
-> 一个坑:`partition` 只传 1 个元素会被 `:112` 直接 revert("got empty or singleton partition"),不是"什么都不发生"。实测:everything-solidity/prediction-market/test/CTF.t.sol::test_revert_singletonPartition,原文 revert 字符串即 `got empty or singleton partition`,forge 输出见 [合约实测报告](08-lab-report.md)。
-
-### 3.4 mergePositions(`:165-216`)
-完全对称:同样的 partition 校验(`:172-187`);**先 `_batchBurn`**(`:188-192`);再按分支还抵押(`:196`)/ 铸父头寸(`:198-204`)/ 铸被合并的子集头寸(`:206-212`)。**merge 不依赖 oracle,任何时候(结算前后)都能用**。
-
-### 3.5 redeemPositions(`:218-255`)
-`:219-220` 要求已结算(`den > 0`);对每个 indexSet:`:229` 禁止 0 与全集;`:234-238` 累加分子;`:240-244` **读出调用者在该头寸的全部余额**,`totalPayout += balance × 分子 / den`,然后**烧掉**;`:247-253` 顶层(parent==0)转抵押,嵌套则**铸父头寸**(`:251`)。取整是向下整除(`:242`),尾差("灰尘")留在合约里。
-
-## 4. 带数字走一遍
+<details>
+<summary>真实二元条件的三个 ID 与嵌套顺序无关(含已对拍的数值)</summary>
 
 **4.1 真实的二元条件的三个 ID**(脚本在下面 `<details>`,已对拍官方文档的已知向量)
 
@@ -141,21 +236,7 @@ positionId(Yes1&Yes2) = 0x825a919260c362d07a9444acb2dab8e23ee5552282a3a1cb88700a
 
 > 实测:everything-solidity/prediction-market/test/CTF.t.sol::test_nested_collectionId_orderIndependent 与 test_nested_split_bothPathsSameToken(两种顺序同为 `0x19317c9d…ad8b`,positionId `0x825a9192…f33f`,两条路径铸出同一个 tokenId),forge 输出见 [合约实测报告](08-lab-report.md)。
 
-**4.3 赎回算术**(`payout = balance × 分子和 // den`,每行已脚本验算):
-
-| oracle 报告 | 持 100 Yes | 持 100 No | 说明 |
-|---|---|---|---|
-| `[1,0]` | 100 | 0 | 标准 Yes 赢 |
-| `[0,1]` | 0 | 100 | 标准 No 赢 |
-| `[1,1]`(平局) | 50 | 50 | den=2,合计仍是 100 |
-| `[3,1]`(部分赔付) | 75 | 25 | den=4 |
-| 标量 `[9,1]`,区间 0~1000 | — | — | 低端占 0.9、高端占 0.1 ⇒ 分数 = 0×0.9+1000×0.1 = 100 |
-
-> 实测:everything-solidity/prediction-market/test/CTF.t.sol::test_redeem_equalSplit_1_1、test_redeem_partial_3_1、test_redeem_winnerTakesAll(`[1,1]`→50/50、`[3,1]`→75/25、`[1,0]`/`[0,1]`→100/0),forge 输出见 [合约实测报告](08-lab-report.md)。标量 `[9,1]` 一行未单独实测,是同一公式的算术。
-
-**4.4 多结果**:三结果 A、B、C(indexSet 1、2、4)。先 `split(parent=0, partition=[3,4])` 得到 `(A|B)` 和 `(C)`;再 `split(parent=0, partition=[1,2])`——`freeIndexSet = 0b100 ≠ 0`,走分支 ③,烧 `fullIndexSet ^ freeIndexSet = 0b011` 即 `(A|B)`,铸 `(A)` 与 `(B)`。若 oracle 报 `[1,0,0]`:持 100 个 `(A|B)` 赎回 100,持 100 个 `(C)` 赎回 0;报 `[1,1,0]`(A、B 并列):持 100 `(A|B)` 得 100,持 100 `(A)` 得 50。`[1,1,1]` 时持 100 `(A)` 得 `100×1//3 = 33`(向下取整)。
-
-> 实测:everything-solidity/prediction-market/test/CTF.t.sol::test_multiOutcome_partitionThenSplitSubset(先 [3,4] 再 [1,2],(A|B) 烧为 0、A 与 B 各 100,抵押品仍 100)、test_multiOutcome_redeemCompositeSlot(`[1,0,0]` 与 `[1,1,0]`)、test_redeem_threeOutcomes_1_1_1(原始单位 33;按 100 USDC = 1e8 单位算是 33.333333 USDC,三份合计留 1 个单位的灰尘在合约里),forge 输出见 [合约实测报告](08-lab-report.md)。
+</details>
 
 <details>
 <summary>验算脚本(点开;pycryptodome + 纯 Python 的 alt_bn128 点加)</summary>
@@ -218,30 +299,50 @@ print("positionId(Yes1&Yes2) = 0x%064x" % position_id(usdc, ab))
 
 </details>
 
-## 5. 结构图
+<details>
+<summary>源码走读:五个函数逐行对照</summary>
 
-```mermaid
-flowchart LR
-  O["oracle 地址"] --> C["conditionId"]
-  Q["questionId"] --> C
-  N["outcomeSlotCount"] --> C
-  C --> K["collectionId"]
-  I["indexSet 位掩码"] --> K
-  PA["parentCollectionId 可为 0"] -->|"椭圆曲线点加"| K
-  K --> PO["positionId"]
-  T["collateral 抵押 ERC-20"] --> PO
-  PO --> E["ERC-1155 tokenId"]
+> 先读两个映射(`:57`、`:59`):`payoutNumerators[conditionId]` 是分子数组,**长度 = 槽数,长度非 0 就代表"已 prepare"**;`payoutDenominator[conditionId]` **非 0 就代表"已结算"**。整个合约靠这两个变量当状态机。
+
+### 3.1 prepareCondition(`:65-73`)
+```solidity
+require(outcomeSlotCount <= 256, "too many outcome slots");        // :67
+require(outcomeSlotCount > 1, "there should be more than one outcome slot"); // :68
+require(payoutNumerators[conditionId].length == 0, "condition already prepared"); // :70
+payoutNumerators[conditionId] = new uint[](outcomeSlotCount);       // :71
 ```
+**没有任何权限控制**,任何人都能 prepare 任意 (oracle, questionId, n)。安全性来自"只有那个 oracle 能 report"(实测:test_revert_onlyOracleCanReport_andOnlyOnce,非 oracle 报、重复报、全 0 报都按原文字符串 revert;重复 prepare 报 `condition already prepared`,见 test_revert_redeemBeforeReport_andDoublePrepare)。
 
-```mermaid
-flowchart LR
-  A["prepareCondition<br/>分子数组长度 = 槽数"] --> B["split / merge<br/>抵押与头寸互换,随时可做"]
-  B --> C["reportPayouts<br/>oracle 一次性写分子与分母"]
-  C --> D["redeemPositions<br/>余额 x 分子 / 分母"]
-  B -->|"持有完整集 = 随时 merge 取回抵押"| B
-```
+### 3.2 reportPayouts(`:78-97`)
+oracle 的一次性写入:槽数取 `payouts.length`(`:79`);`:82` 用 `msg.sender` 重算 ID;`:84` `payoutDenominator == 0`(只能报一次);`:87-93` 逐槽累加 `den` 并写分子(`:91` 分子必须原为 0);`:94` `den > 0`("payout is all zeroes");`:95` 写入分母。**没有对"分子合法性"的任何检查**——[1,1]、[3,1]、[0,0,7] 都行,只要和 > 0。
 
-## 6. 为什么是 ERC-1155,以及安全点(以源码为准)
+### 3.3 splitPosition(`:105-163`)
+先校验 partition(`:112-130`):至少 2 个元素、每个 indexSet 在 `(0, fullIndexSet)` 内、两两不相交,并同时算出每个目标头寸的 `positionId`。之后看 `freeIndexSet`(没被 partition 覆盖的位)分三个分支:
+
+| 分支 | 条件 | 动作 |
+|---|---|---|
+| ① 切全集、顶层 | `freeIndexSet == 0 && parent == 0`(`:132-135`) | `transferFrom` 拉 `amount` 抵押进合约 |
+| ② 切全集、嵌套 | `freeIndexSet == 0 && parent != 0`(`:136-142`) | 烧掉 `amount` 个**父头寸** |
+| ③ 只切子集 | `freeIndexSet != 0`(`:143-153`) | 烧掉 `fullIndexSet ^ freeIndexSet`(被切的那个子集)对应的头寸,例:把 `(A|C)` 切成 `(A)` 和 `(C)` |
+
+最后 `_batchMint` 给 partition 里每个目标头寸各铸 `amount`(`:155-161`)。**先 burn / 收抵押,后 mint**,顺序不能反(见下方「ERC-1155 的理由与安全点」折叠块)。守恒:抵押 `amount` → 每个槽各 `amount`;一对在任何结局下合计值 `amount`。
+
+> 一个坑:`partition` 只传 1 个元素会被 `:112` 直接 revert("got empty or singleton partition"),不是"什么都不发生"。实测:everything-solidity/prediction-market/test/CTF.t.sol::test_revert_singletonPartition,原文 revert 字符串即 `got empty or singleton partition`,forge 输出见 [合约实测报告](08-lab-report.md)。
+
+### 3.4 mergePositions(`:165-216`)
+完全对称:同样的 partition 校验(`:172-187`);**先 `_batchBurn`**(`:188-192`);再按分支还抵押(`:196`)/ 铸父头寸(`:198-204`)/ 铸被合并的子集头寸(`:206-212`)。**merge 不依赖 oracle,任何时候(结算前后)都能用**。
+
+### 3.5 redeemPositions(`:218-255`)
+`:219-220` 要求已结算(`den > 0`);对每个 indexSet:`:229` 禁止 0 与全集;`:234-238` 累加分子;`:240-244` **读出调用者在该头寸的全部余额**,`totalPayout += balance × 分子 / den`,然后**烧掉**;`:247-253` 顶层(parent==0)转抵押,嵌套则**铸父头寸**(`:251`)。取整是向下整除(`:242`),尾差("灰尘")留在合约里。
+
+**4.4 多结果**:三结果 A、B、C(indexSet 1、2、4)。先 `split(parent=0, partition=[3,4])` 得到 `(A|B)` 和 `(C)`;再 `split(parent=0, partition=[1,2])`——`freeIndexSet = 0b100 ≠ 0`,走分支 ③,烧 `fullIndexSet ^ freeIndexSet = 0b011` 即 `(A|B)`,铸 `(A)` 与 `(B)`。若 oracle 报 `[1,0,0]`:持 100 个 `(A|B)` 赎回 100,持 100 个 `(C)` 赎回 0;报 `[1,1,0]`(A、B 并列):持 100 `(A|B)` 得 100,持 100 `(A)` 得 50。`[1,1,1]` 时持 100 `(A)` 得 `100×1//3 = 33`(向下取整)。
+
+> 实测:everything-solidity/prediction-market/test/CTF.t.sol::test_multiOutcome_partitionThenSplitSubset(先 [3,4] 再 [1,2],(A|B) 烧为 0、A 与 B 各 100,抵押品仍 100)、test_multiOutcome_redeemCompositeSlot(`[1,0,0]` 与 `[1,1,0]`)、test_redeem_threeOutcomes_1_1_1(原始单位 33;按 100 USDC = 1e8 单位算是 33.333333 USDC,三份合计留 1 个单位的灰尘在合约里),forge 输出见 [合约实测报告](08-lab-report.md)。
+
+</details>
+
+<details>
+<summary>ERC-1155 的理由与安全点(以源码为准,含未能核实项)</summary>
 
 **ERC-1155 的理由**:(1) 一个合约里装得下所有市场的所有头寸,`positionId` 是纯计算出来的 `uint256`,不用为每个结果部署一个 ERC-20;(2) `_batchMint`/`_batchBurn` 让一次 split 的 N 个槽一笔完成(`ERC1155.sol:194-226`;这也是审计问题 3 的优化建议);(3) 交易所只需一次 `setApprovalForAll` 就能操作所有头寸;(4) 抵押品统一由这一个合约持有。代价:ERC-1155 的接收回调(`onERC1155Received`)是**重入面**,而且钱包/DEX 对 1155 的支持不如 ERC-20。
 
@@ -253,3 +354,17 @@ flowchart LR
 4. **oracle 是唯一信任根。** 报错无法纠正(`:84` 只能报一次),合约里没有争议、超时或 owner(`ConditionalTokens` 无 Ownable/pause)。oracle 永不报 → 未合并的头寸永远锁住,但**持有完整集的人仍可 merge 取回抵押**。
 5. **没有父集合合法性校验的语义检查。** 解压父 ID 时只验证 x 在曲线上(`CTHelpers.sol:413`);源码没有检查父集合与子条件是否属于同一个条件(读代码所得,未实测)。凭空构造的父头寸因 burn 时余额不足而 revert("只切子集却没持有被切头寸 → revert"这一点已实测:test_revert_splitSubsetWithoutParentPosition;"父集合与子条件是否同一条件"的语义检查缺失仍是读代码所得,未实测)。
 6. **槽数上限 256**:位掩码是 `uint256`(`:66`)。`(1<<256)-1` 回绕为全 1,256 槽可用——**已实测证实**:everything-solidity/prediction-market/test/CTF.t.sol::test_256Slots_fullIndexSetWrapsToAllOnes,256 槽的 prepare、两段掩码 split、merge 均成功,257 槽 revert `too many outcome slots`,forge 输出见 [合约实测报告](08-lab-report.md)。
+
+</details>
+
+## 收尾
+
+**一句话主旨**:CTF 用"拆分与合并"把 1 USDC 换成一整套结果代币,用"分子 ÷ 分母向下取整"在结算时分钱,所以抵押品总量永远守恒,合约永远不会多付。
+
+**你现在能做什么**:
+
+- 算出任意预言机向量下,持任意份数代币能赎回多少(含向下取整的灰尘);
+- 看出一套结果代币恒值 1 USDC,并据此判断市场定价有没有套利空间;
+- 知道对接时 tokenId 不能反查、要靠事件建索引,并会用整数最小单位写赎回测试。
+
+**通向哪篇**:结果由谁来报、报错了怎么办,见 [预言机与 UMA](03-oracle-uma.md);拆出来的代币怎么挂单成交,见 [CTF 交易所](04-ctf-exchange.md);想先回看整体直觉,见 [预测市场直觉](01-intuition.md)。

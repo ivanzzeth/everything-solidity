@@ -10,7 +10,7 @@ description: "Oracle 与 UMA 适配器"
 > 源码:上游仓库 Polymarket/uma-ctf-adapter,HEAD = `8b76cc9`(合并 `feat/adapter-v4`,2025-09-03),`pragma solidity 0.8.15`。下文行号默认指 `src/UmaCtfAdapter.sol`。
 > **范围声明**:`OptimisticOracleV2` 与 DVM 本体的源码**不在素材里**,只有接口(`src/interfaces/IOptimisticOracleV2.sol`)和测试里的真实 OO 部署。凡是只能由 OO 内部实现回答的问题(保证金怎么分、DVM 投票机制细节),我标"未能核实"。
 
-> **实测覆盖说明**:UMA CTF Adapter 本身**没有**被 everything-solidity/prediction-market 的 Foundry 工程覆盖(该工程 README「已知限制」第 2 条),本章 §4 的数字仍只是 Python 验算,未做合约实测。与本章相接、已实测的部分是 NegRiskOperator 接 UMA 之后的行为(见 §6 第 7 点与 [06 章](06-neg-risk.md))。
+> **实测覆盖说明**:UMA CTF Adapter 本身**没有**被 everything-solidity/prediction-market 的 Foundry 工程覆盖(该工程 README「已知限制」第 2 条),本章带数字的例子(折叠块「带数字验算」)仍只是 Python 验算,未做合约实测。与本章相接、已实测的部分是 NegRiskOperator 接 UMA 之后的行为(见折叠块「经济学风险清单」第 7 点与 [06 章](06-neg-risk.md))。
 
 ## 0. 钩子
 
@@ -18,39 +18,140 @@ description: "Oracle 与 UMA 适配器"
 
 > **oracle 到底是谁?它凭什么相信结果?结果有争议怎么办?管理员能不能改答案?**
 
-答案是一个合约:`UmaCtfAdapter`。它**自己就是 CTF 条件的 oracle**,把"报结果"外包给 UMA 的乐观预言机(Optimistic Oracle V2,下称 OO),再把 OO 的价格翻译成 `[Yes, No]` 的 payouts。
+答案是一个合约:`UmaCtfAdapter`。它**自己就是 CTF 条件的 oracle**,把"报结果"外包给 UMA 的乐观预言机 (Optimistic Oracle V2,下称 OO),再把 OO 的价格翻译成 `[Yes, No]` 的 payouts。
+
+先看一眼全貌:
+
+```mermaid
+flowchart LR
+  C["创建者"] -->|"initialize"| AD["UmaCtfAdapter"]
+  AD -->|"prepareCondition: oracle = 适配器"| CTF["ConditionalTokens"]
+  AD -->|"requestPrice"| OO["Optimistic Oracle V2"]
+  PR["提议者与争议者"] -->|"proposePrice / disputePrice"| OO
+  OO -->|"priceDisputed 回调"| AD
+  OO -.->|"二次争议后升级"| DVM["UMA DVM 投票"]
+  ANY["任何人"] -->|"resolve"| AD
+  AD -->|"reportPayouts"| CTF
+  ADM["admin"] -->|"flag / resolveManually"| AD
+```
 
 ## 1. 直觉:"先默认你对,有人质疑再升级"
 
-乐观预言机的核心想法是**把"验证"换成"挑战"**:
+乐观预言机 (Optimistic Oracle) 的核心想法是**把"验证"换成"挑战"**。用一个带数字的小例子走一遍。
 
-1. 有人**提议**一个答案,同时押一笔**保证金(bond)**;
-2. 给一段**挑战期(liveness)**,期间任何人觉得错了,可以**押同样的保证金发起争议(dispute)**;
-3. 没人争议 → 答案自动生效,提议者拿回保证金并领**奖励(reward)**;
-4. 有人争议 → 升级给 **DVM**(UMA 持币人投票)裁决,输的一方的保证金被罚。
+假设市场问:"BTC 在 2026-12-31 (UTC) 收盘高于 100000 USD 吗?"并设保证金 (bond) B = 10,000 USDC、奖励 (reward) R = 1 USDC(这组数是示意,不是 Polymarket 实际参数)。
+
+1. 创建者发起问题,**付奖励 R = 1 USDC**;
+2. 有人**提议**答案 "Yes",同时**押 B = 10,000 USDC**;
+3. 开始计一段**挑战期 (liveness)**,默认 2 小时。期间任何人觉得错了,可以**押同样的 10,000 USDC 发起争议 (dispute)**;
+4. 没人争议 → 2 小时后答案生效,提议者拿回 10,000 并领走 1 USDC 奖励;
+5. 有人争议 → 升级给 **DVM**(UMA 持币人投票)裁决,输的一方的保证金被罚。
 
 大多数问题没有争议,所以平时又快又便宜;只有真有分歧才走慢而贵的投票。
 
-> 类比到此为止:这不是"法院先默认你无罪"。乐观预言机**不判断真假**,只判断"在经济激励下有没有人愿意花钱挑战"。它的安全性 = 挑战者愿意盯着 + 挑战者出得起保证金 + 最终投票裁决没被操纵。三者任何一个失效,安全性就掉(见 §6)。
+> 类比到此为止:这不是"法院先默认你无罪"。乐观预言机**不判断真假**,只判断"在经济激励下有没有人愿意花钱挑战"。它的安全性 = 挑战者愿意盯着 + 挑战者出得起保证金 + 最终投票裁决没被操纵。三者任何一个失效,安全性就掉。
 
-## 2. 从零推导:一个适配器要解决哪几件事
+## 2. 一件一件讲:适配器夹在中间做什么
 
-自己设计这个适配器,你必须回答:
+### 2.1 它只做"翻译"和"守门",不判断真假
 
-| 问题 | 适配器的答案 | 源码 |
-|---|---|---|
-| CTF 的 oracle 地址填谁? | 填适配器自己,这样只有它能 `reportPayouts` | `:110` `ctf.prepareCondition(address(this), questionID, 2)` |
-| questionID 怎么取,防止别人抢注? | `keccak256(ancillaryData ++ ",initializer:" ++ 创建者地址)` | `:97-100`;`AncillaryDataLib.sol:10-16` |
-| 怎么向 OO 问"Yes 还是 No"? | 固定标识符 `YES_OR_NO_QUERY`,答案是 0 / 0.5 / 1 | `:42`、`:461-482` |
-| 谁来触发最终结算? | 任何人(`resolve` 无权限) | `:129-139` |
-| 被无脑争议拖慢怎么办? | **第一次争议自动 reset**,发新请求;第二次才升级 DVM | `:163-183` |
-| 问题写错/OO 给出无效价格怎么办? | 管理员 `flag` → 等 1 小时 → `resolveManually` | `:209-271` |
+提议与争议**不经过适配器**:提议者、争议者直接调 OO(`proposePrice` / `disputePrice`)。适配器只做三件事:**开题**(`initialize`)、**听到争议时的自动处置**(`priceDisputed` 回调)、**把 OO 的价格翻译成 payouts**(`resolve`)。`resolve` 谁都能调。
 
-## 3. 对照源码:全生命周期
+### 2.2 价格怎么变成 payouts
+
+OO 的答案是一个数:0、0.5 或 1。适配器把它翻译成第 2 章讲过的 `[Yes, No]` 向量:
+
+| OO 价格 | 含义 | payouts `[Yes, No]` | 持 100 份 Yes 能换 | 持 100 份 No 能换 |
+|---|---|---|---|---|
+| 0 | No 赢 | `[0, 1]` | 0 | 100 |
+| 0.5 | 无法分出胜负,50/50 | `[1, 1]` | 50 | 50 |
+| 1 | Yes 赢 | `[1, 0]` | 100 | 0 |
+| 其他任何值 | 无效 | 不结算,`resolve` revert | - | - |
+
+(持 100 份换多少,按第 2 章"赎回 = 份数 × 该槽 payout ÷ 各槽 payout 之和"算;`[1,1]` 时两槽之和为 2,所以各换 50。)注意:0.5 是**有效结算**,会永久定案为 `[1,1]`,不是"再等等"。
+
+另有一个特殊价格 **Ignore**("这题无法回答"),它**不结算**,而是让适配器重新发一个请求。
+
+### 2.3 第一次争议:自动 reset,不拖慢
+
+如果争议者不分青红皂白就争议,每次都进 DVM 会很慢。适配器的设计是:**第一次争议不升级,适配器自动重新发一个价格请求(reset)**,让大家重新提议。
+
+走一遍:提议者押 10,000 提议 "Yes" → 争议者押 10,000 争议 → 适配器收到回调,把请求重置 → 新一轮从"等待提议"开始,要重新提议并再走满 2 小时。奖励 1 USDC 在争议时被 OO 退回适配器,适配器正好用它为新请求付钱。
+
+### 2.4 第二次争议:升级 DVM
+
+新一轮提议如果**再被争议**,说明双方有根本分歧。这次适配器只在内部记一个 `refund` 标志(奖励躺在适配器里,结算时还给创建者),请求继续由 OO 升级到 **DVM** 投票,README 说 48~72 小时出结果(这个时长只在 README 里,**未能在 OO 源码核实**)。
+
+### 2.5 管理员的兜底路径
+
+适配器有一条人工通道:管理员 `flag` 一个问题,**等满 1 小时**(`SAFETY_PERIOD`)后可以 `resolveManually`,直接报 `[0,1]` / `[1,0]` / `[1,1]` 之一。1 小时内可以 `unflag` 撤销。flag 之后 `resolve` 会因暂停而 revert。这是为"问题写错、OO 给出无效价格卡死"准备的出口,同时也是信任模型里中心化的一环(详见下方折叠块的风险清单)。
+
+> 这 1 小时是给社区留的**观察窗口**,不是安全锁:窗口内只是多了"可以 unflag"的机会。
+
+### 2.6 把整条链画成状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> Requested: initialize
+  Requested --> Proposed: OO 提议
+  Proposed --> Settleable: 挑战期无争议
+  Proposed --> Reset: 第一次争议
+  Reset --> Proposed2: 新请求被提议
+  Proposed2 --> Settleable: 挑战期无争议
+  Proposed2 --> DVM: 第二次争议
+  DVM --> Settleable: DVM 出价
+  Settleable --> Resolved: resolve 报 payouts
+  Settleable --> Reset: Ignore 价格
+  Requested --> Flagged: admin flag
+  Proposed --> Flagged: admin flag
+  Flagged --> Resolved: 一小时后 resolveManually
+  Flagged --> Requested: 一小时内 unflag
+```
+
+## 3. 动手:状态机步进器
+
+下面的原型把上面所有路径做成了可点的状态机,状态转移完全按本章依据的源码建模(OO 内部的保证金分配未建模,文档里标了"未能核实")。灰掉的按钮,就是合约此刻会拒绝的动作。
+
+```interactive type="uma-lifecycle-lab"
+```
+
+试一试:
+
+- 点「initialize」→「proposePrice」→「挑战期走完」→「resolve」,价格选 `0.5`:看右上角 payouts 变成 `[1, 1]`,账本里只有创建者付了奖励、提议者押了一份保证金。这是"无人争议"的快路径。
+- 重置后走到"挑战期",点「disputePrice」:状态回到"等待提议"且 reset 标志亮起(第一次争议);再提议、再争议:这次进"DVM 投票",refund 标志变成"待退还"(第二次争议)。DVM 出价后 resolve,账本会多一行"退还奖励"。
+- 走到可结算,价格选「其它值(无效价格)」点 resolve:收到 `InvalidOOPrice` revert。再点「flag」「安全期走完」「resolveManually」,选 `[1,1]` 才能收场;如果在「安全期走完」之后想「unflag」,按钮是灰的。
+
+## 4. 应用
+
+### 4.1 做市与持仓:挑战期就是你的资金占用期
+
+设你持有 100 份 Yes。结算有两种极端:
+
+- **快路径**:提议后无人争议,约 2 小时后可 `resolve`,你就能赎回;
+- **慢路径**:被争议两次进 DVM,README 说 48~72 小时。
+
+如果你知道某个问题措辞含糊、容易被争议,就该把"这笔钱要多锁几天"算进持仓成本。对比:同样是 100 份 Yes,价格被判 0.5 时只能换 50(见 2.2 的表),所以**措辞含糊的市场,尾部风险是"被判平局"**,做市报价要给这一档留余量。
+
+### 4.2 提议者的盈亏平衡(套利与做市的同一把尺)
+
+提议者押 B = 10,000 USDC 换奖励 R = 1 USDC,资金年化成本 10%、锁 2 小时,资金成本 c ≈ 0.228 USDC。若出错就被罚光保证金,则盈亏平衡准确率 a ≥ (B + c) ÷ (R + B) ≈ 0.999923,**平均每约 12960 次提议最多错 1 次**。结论:保证金远大于奖励时,"随口乱报"的成本极高,这正是 bond 的作用;反过来,若你想对"明显错误的提议"赚争议者的钱,也要核算自己押得起 B。(参数是假设,推导见折叠块。)
+
+### 4.3 软件工程:对接与测试
+
+- **对接合约**:读 `ready(questionID)` 判断能否结算;结算触发是**无权限**的,你的脚本可以代任何人调 `resolve`;但要处理 `InvalidOOPrice` revert(价格不是 0/0.5/1 时永远 revert,只能靠管理员兜底)。
+- **前端展示**:状态不要只显示"进行中",至少区分"挑战期 / 已 reset / DVM 投票 / 已 flag"。已 reset 或进 DVM 的问题,倒计时会重来或变成数天。
+- **测试清单**:用上面的步进器当用例表:无争议、一次争议、二次争议、Ignore 价格、无效价格、flag 后 resolve、安全期内外 unflag。注意 UMA CTF Adapter 本身未被本站 Foundry 工程覆盖,上述行为是读源码所得;已实测的是 NegRiskOperator 接 UMA 之后的校验(见 [第 6 章](06-neg-risk.md))。
+
+## 5. 折叠区:源码、验算与风险
+
+<details>
+<summary>合约源码逐行走读(全生命周期)</summary>
+
+#### 对照源码:全生命周期
 
 > 先澄清:适配器本身**没有** `propose` / `dispute` 函数。提议与争议是 **OO** 的接口,由提议者/争议者**直接调 OO**(`proposePrice` / `disputePrice`,`requester` 参数填适配器地址;见测试辅助 `src/test/dev/AdapterHelper.sol:143-153`)。适配器通过**回调**得知争议,并在 `resolve` 里**拉取**结果。v4 源码里的紧急处置能力是 `flag` + `SAFETY_PERIOD` + `resolveManually`;旧版是否另有 `emergencyResolve` 之类的名字**未能核实**(所读克隆为浅克隆,无历史)。
 
-### 3.1 initialize(`:88-116`)
+#### 5.1 initialize(`:88-116`)
 ```solidity
 if (!collateralWhitelist.isOnWhitelist(rewardToken)) revert UnsupportedToken();          // :95
 bytes memory data = AncillaryDataLib._appendAncillaryData(msg.sender, ancillaryData);    // :97
@@ -65,12 +166,12 @@ _requestPrice(msg.sender, timestamp, data, rewardToken, reward, proposalBond, li
 
 `_requestPrice`(`:341-386`)做五件事:① 若 `reward>0` 且请求者不是适配器自己,从请求者拉奖励并授权 OO(`:350-361`);② `requestPrice`(`:364`);③ **`setEventBased`**(`:369`):按 OO 接口注释(`IOptimisticOracleV2.sol:88-98`),事件型请求以**提议时间**而非请求时间评估、**禁止提议 `TOO_EARLY_RESPONSE`**(提前提议者会输保证金)、并**自动开启"争议时退还奖励"**;④ **`setCallbacks`**(`:372-379`)只开 `priceDisputed` 回调;⑤ 需要则 `setBond`、`setCustomLiveness`(`:382-385`)。
 
-### 3.2 提议与争议(在 OO 上发生,适配器不参与)
+#### 5.2 提议与争议(在 OO 上发生,适配器不参与)
 - `proposePrice`:提议者押保证金;正确则结算时取回(`IOptimisticOracleV2.sol:56-57`)。
 - `disputePrice`:争议者押同额保证金;争议成立(提议错)则取回(`:71-72`)。保证金币种与奖励同为 `currency`(`:20`);提议者与争议者押的是同一个 `bond`(`:12`)。
 - `settle` 的返回值注释:赢家拿到"退回的保证金 + 额外奖励"(`:139-140`)。输家那份如何分配(罚没比例、是否销毁一部分)**未能核实**(OO 源码不在素材里)。
 
-### 3.3 ready / resolve(`:120-139`、`:416-439`)
+#### 5.3 ready / resolve(`:120-139`、`:416-439`)
 `ready` = 已初始化 ∧ 未暂停 ∧ 未结算 ∧ OO `hasPrice`(`:299-304`)。`resolve` 对任何人开放:
 
 ```solidity
@@ -85,7 +186,7 @@ ctf.reportPayouts(questionID, payouts);                                         
 
 价格 → payouts(`:461-482`):`0` → `[0,1]`(No 赢);`0.5e18` → `[1,1]`(未知/平局,50/50);`1e18` → `[1,0]`(Yes 赢);**其他任何值直接 `revert InvalidOOPrice`**(`:465`)。`type(int256).min` 是 **Ignore 价格**(`:490-492`),表示"问题无法回答",触发 reset 而不是结算(`:423`)。
 
-### 3.4 priceDisputed 回调(`:163-183`)
+#### 5.4 priceDisputed 回调(`:163-183`)
 只允许 OO 调用(`:51-54`)。三个分支:
 1. 问题已经被手动结算:不改状态,把奖励退给创建者(`:170-173`);
 2. **已经 reset 过**(第二次争议):只置 `refund = true`(`:175-178`)——此时 OO 已把奖励退回适配器(事件型请求的特性),标记"奖励躺在适配器里,结算时还给创建者";请求继续走 DVM;
@@ -93,7 +194,7 @@ ctf.reportPayouts(questionID, payouts);                                         
 
 README 把这个设计解释为:**"第一次争议自动 reset,保证明显错误的争议不拖慢结算;再次争议说明提议者之间有根本分歧,OO 回落到 DVM,48~72 小时出结果"**(README 的 Architecture 一节;48~72 小时只在 README 里,**未能在 OO 源码核实**)。测试 `testPriceDisputed`、`testPriceDisputedDvmRespondsNo`(`src/test/UmaCtfAdapter.t.sol:859-965`)逐步演示了这条路径。第一个被争议的请求本身在 OO 里的后续(保证金归属)**未能核实**。
 
-### 3.5 管理员路径(`:207-293`)
+#### 5.5 管理员路径(`:207-293`)
 权限来自 `Auth.sol`:部署者自动是 admin(`:17-19`),`onlyAdmin` 用 `admins[msg.sender] == 1`(`:12-15`)。
 
 | 函数 | 作用 | 关键检查 |
@@ -108,9 +209,31 @@ README 把这个设计解释为:**"第一次争议自动 reset,保证明显错�
 
 另有 `BulletinBoard`(`src/mixins/BulletinBoard.sol:16-20`):任何人可对任一 questionID 发"补充说明",注释写明**只应采信问题创建者发布的更新**——这是处理"问题描述有漏洞"的链上公告板,OO 自己并不读它。
 
-## 4. 带数字走一遍
 
-### 4.1 ID 与 payouts(脚本在 `<details>`)
+</details>
+
+<details>
+<summary>从零推导:一个适配器要解决哪几件事(对照源码行号)</summary>
+
+
+自己设计这个适配器,你必须回答:
+
+| 问题 | 适配器的答案 | 源码 |
+|---|---|---|
+| CTF 的 oracle 地址填谁? | 填适配器自己,这样只有它能 `reportPayouts` | `:110` `ctf.prepareCondition(address(this), questionID, 2)` |
+| questionID 怎么取,防止别人抢注? | `keccak256(ancillaryData ++ ",initializer:" ++ 创建者地址)` | `:97-100`;`AncillaryDataLib.sol:10-16` |
+| 怎么向 OO 问"Yes 还是 No"? | 固定标识符 `YES_OR_NO_QUERY`,答案是 0 / 0.5 / 1 | `:42`、`:461-482` |
+| 谁来触发最终结算? | 任何人(`resolve` 无权限) | `:129-139` |
+| 被无脑争议拖慢怎么办? | **第一次争议自动 reset**,发新请求;第二次才升级 DVM | `:163-183` |
+| 问题写错/OO 给出无效价格怎么办? | 管理员 `flag` → 等 1 小时 → `resolveManually` | `:209-271` |
+
+
+</details>
+
+<details>
+<summary>带数字验算:ID、payouts、时间线、经济账(含脚本)</summary>
+
+#### 验算一:ID 与 payouts(脚本在本折叠块末尾)
 ```
 data       = q: title: Will BTC close above 100000 USD on 2026-12-31 (UTC)?,initializer:70997970c51812dc3a010c7d01b50e0d17dc79c8
 len(data)  = 115 (上限 MAX_ANCILLARY_DATA = 8139)
@@ -128,7 +251,7 @@ SAFETY_PERIOD = 3600 s = 1 h; 默认 liveness = 7200 s = 2 h
 - 同文本、不同创建者 ⇒ questionID 不同,**无法抢注别人的问题**。
 - 价格 `0.5e18` ⇒ `[1,1]` ⇒ 回到第 2 章表格:持 100 Yes 赎回 50,持 100 No 赎回 50。
 
-### 4.2 时间线(默认 liveness 为 2 小时;实际部署值取自 OO 的 `defaultLiveness()`,`IOptimisticOracleV2.sol:180`,**未核实具体链上数字**)
+#### 验算二:时间线(默认 liveness 为 2 小时;实际部署值取自 OO 的 `defaultLiveness()`,`IOptimisticOracleV2.sol:180`,**未核实具体链上数字**)
 | 路径 | 到可 resolve 的耗时 |
 |---|---|
 | 提议后无人争议 | 提议后 ≈ 2 小时 |
@@ -136,7 +259,7 @@ SAFETY_PERIOD = 3600 s = 1 h; 默认 liveness = 7200 s = 2 h
 | 再次争议 → DVM | README:48~72 小时 |
 | 管理员 flag → resolveManually | flag 后 ≥ 1 小时(`SAFETY_PERIOD`) |
 
-### 4.3 示意经济账(参数是**假设**,不是 Polymarket 实际)
+#### 验算三:示意经济账(参数是**假设**,不是 Polymarket 实际)
 设保证金 B=10,000 USDC、奖励 R=1 USDC、保证金被锁 2 小时、资金年化成本 10%:成本 c = 10,000×10%×2/8760 ≈ 0.228 USDC。提议者若假设"错了必被争议并罚光保证金",盈亏平衡准确率 a 满足 `a·R − (1−a)·B − c ≥ 0`,即 a ≥ (B+c)/(R+B) ≈ 0.999923。含义:**保证金远大于奖励时,提议者必须几乎不出错**——这就是 bond 把"随口乱报"的成本抬高的方式。(测试里用的数字是 reward = 1,000,000、bond = 10,000,000,000,即 6 位小数代币的 1 与 10,000,见 `UmaCtfAdapter.t.sol:860-862`,但那只是测试参数。)
 
 <details>
@@ -182,42 +305,15 @@ print("资金成本 c = %.4f USDC; 盈亏平衡准确率 a >= %.6f (即平均每
 
 </details>
 
-## 5. 结构图与状态机
+</details>
 
-```mermaid
-flowchart LR
-  C["创建者"] -->|"initialize"| AD["UmaCtfAdapter"]
-  AD -->|"prepareCondition: oracle = 适配器"| CTF["ConditionalTokens"]
-  AD -->|"requestPrice + setEventBased + setCallbacks"| OO["Optimistic Oracle V2"]
-  PR["提议者与争议者"] -->|"proposePrice / disputePrice"| OO
-  OO -->|"priceDisputed 回调"| AD
-  OO -.->|"二次争议后升级"| DVM["UMA DVM 投票"]
-  ANY["任何人"] -->|"resolve"| AD
-  AD -->|"reportPayouts"| CTF
-  ADM["admin"] -->|"flag / resolveManually / reset / pause"| AD
-```
-
-```mermaid
-stateDiagram-v2
-  [*] --> Requested: initialize
-  Requested --> Proposed: OO 提议
-  Proposed --> Settleable: 挑战期无争议
-  Proposed --> Reset: 第一次争议
-  Reset --> Proposed2: 新请求被提议
-  Proposed2 --> Settleable: 挑战期无争议
-  Proposed2 --> DVM: 第二次争议
-  DVM --> Settleable: DVM 出价
-  Settleable --> Resolved: resolve 报 payouts
-  Settleable --> Reset: Ignore 价格
-  Requested --> Flagged: admin flag
-  Proposed --> Flagged: admin flag
-  Flagged --> Resolved: 一小时后 resolveManually
-  Flagged --> Requested: 一小时内 unflag
-```
+<details>
+<summary>状态机补充说明与经济学风险清单</summary>
 
 状态机里 `Requested`/`Proposed`/`Settleable` 是 OO 请求的状态,适配器里只有 `resolved`、`paused`、`reset`、`refund`、`manualResolutionTimestamp` 几个标志(`IUmaCtfAdapter.sol:4-30`)。`Flagged` 对应 `manualResolutionTimestamp > 0`(`:451-453`)。
 
-## 6. 经济学与风险
+
+#### 经济学与风险
 
 **为什么乐观预言机成立**:攻击者要让错误答案生效,必须(a)提议错误答案并押 B,(b)挑战期内没人争议,或争议后最终 DVM 也投错。诚实的盯盘者只要能赚到"错误提议者保证金的一部分",就有理由挑战。所以安全条件是 **"操纵的收益 < 被罚没的保证金 + 买通 DVM 的成本"**;而适配器**不能**替你保证市场里的资金规模没有超过这个上界——`proposalBond` 与 `liveness` 的注释里反复强调"锁大额资金的问题应设更大保证金、更长挑战期"(`:79-87`)。
 
@@ -230,3 +326,19 @@ stateDiagram-v2
 6. **`priceDisputed` 回调失败。** 注释说这是 `reset` 兜底的情形(`:238-240`)。
 7. **NegRisk 不允许平局。** 注释明写 `:473`:"a tie is not a valid outcome when used with the `NegRiskOperator`"(构造参数 `_ctf` 在 NegRisk 部署时是 `NegRiskOperator`,`:57`)——见 [第 6 章](06-neg-risk.md)。Operator 侧拒绝 `[1,1]` 已实测:everything-solidity/prediction-market/test/NegRisk.t.sol::test_operator_reportPayouts_validation(`[1,1]`、`[0,0]`、长度不为 2 都 revert),forge 输出见 [合约实测报告](08-lab-report.md);"UMA 一侧 resolved 回滚、问题卡住"仍是读代码所得,未实测。
 8. **Ignore 价格的重置没有次数上限。** `struct` 注释写"一个问题只能 reset 一次"(`IUmaCtfAdapter.sol:20`),但 `:423` 的 Ignore 路径不检查 `reset` 标志;这是读代码所得,未实测。
+
+</details>
+
+## 一句话主旨
+
+**UmaCtfAdapter 本身不判断对错:它让"挑战"替代"验证",第一次争议自动 reset、第二次才升级 DVM,最后把 0 / 0.5 / 1 翻译成 `[0,1]` / `[1,1]` / `[1,0]` 交给 CTF。**
+
+## 你现在能做什么
+
+- 看到一个预测市场,说得清它的结算时间可能是 2 小时还是数天,以及为什么;
+- 判断一个问题措辞是否可能被判 0.5 平局,并在持仓和报价里留余量;
+- 对接合约时知道该读什么、该处理哪些 revert,并能列出完整的测试路径。
+
+## 通向哪篇
+
+适配器里的价格语义在多结果市场里会撞上"不允许平局"的限制,下一步看 [第 6 章 NegRisk](06-neg-risk.md);想看这一章之外已经用 Foundry 实测过的部分,见 [合约实测报告](08-lab-report.md)。

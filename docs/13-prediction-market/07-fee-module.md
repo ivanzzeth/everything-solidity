@@ -2,53 +2,152 @@
 authors: [ivanzzeth]
 created: 2026-12-15
 status: stable
-description: "交易所手续费模块"
+description: "交易所手续费模块:订单签的费率是上限,运营方事后把多收的退回去;含 NegRisk 版的授权差异"
 ---
 
 # 交易所手续费模块（FeeModule 与 NegRiskFeeModule）
 
-> 上一章：[NegRisk 多结果市场](06-neg-risk.md)。Exchange 本体与订单签名见前面章节（含 [签名与 Safe 校验](05-signatures-safe.md)）。
->
-> 以本地克隆为准：`exchange-fee-module` @ `1a3c31c`（路径前缀 `exchange-fee-module/src/`）；`ctf-exchange` @ `ed5c770`（前缀 `ctf-exchange/src/exchange/`）；`neg-risk-ctf-adapter` @ `f78b35b`。neg-risk 仓库 submodule 锁定的 FeeModule 提交是 `9abb8cd`，**现已取到并 diff**（lab-report §7 第 1 条），与本章版本**不一致**，见下面的版本差异框。
->
-> **⚠️ 版本差异（务必看）**
->
-> - **本章的七参数签名 `matchOrders(takerOrder, makerOrders, takerFillAmount, takerReceiveAmount, makerFillAmounts, takerFeeAmount, makerFeeAmounts)` 只对新版 `exchange-fee-module@1a3c31c` 成立。**
-> - **NegRisk 仓库钉的旧版 `exchange-fee-module@9abb8cd`**：`matchOrders(takerOrder, makerOrders, takerFillAmount, makerFillAmounts, makerFeeRate)`，**只有一个费率参数 `makerFeeRate`**；**没有** `takerReceiveAmount`、`takerFeeAmount`、`makerFeeAmounts`，**没有** `Collector`（也没有 `NegRiskFeeModule.sol`，后者在 neg-risk 仓库自己的 `src/` 里）。
-> - 旧版接的 `ctf-exchange@2745c30` 还没有 `POLY_1271`（见 [06 章开头的版本差异框](06-neg-risk.md)）。
-> - 所以"意图费 / 退款"的七参数模型、下面 §四 的数字与 Foundry 实测，都是**新版**的行为；对 NegRisk 实际部署的旧版（只有 `makerFeeRate`）不能照搬。线上用的是哪一版，本地资料里**未能核实**。
+> 上一章：[NegRisk 多结果市场](06-neg-risk.md)。订单签名见 [签名与 Safe 校验](05-signatures-safe.md)，撮合本体见 [CTF Exchange](04-ctf-exchange.md)。
 
-## 0. 钩子：订单里签的费率，运营方想少收怎么办？
+## 一、钩子：用户签的费率，运营方想少收怎么办？
 
-CTFExchange 的订单里有一个字段 `feeRateBps`，用户签名时就定死了，Exchange 链上按它收费（上限 `MAX_FEE_RATE_BIPS = 1000`，即 10%，`Fees.sol:8`）。但运营方想灵活定价：不同市场、不同用户、做市商返佣、活动期间减免。难道每次都让用户重签订单？
+订单里有个字段 `feeRateBps`，用户签名那一刻就定死了。Exchange 按它收费，上限 `MAX_FEE_RATE_BIPS = 1000`，即 10%。
 
-FeeModule 的 README 第 3 行就一句话：「proxies the Exchange's `matchOrders` function and refunds orders' fees if they are charged more than the operator's intent」。思路：**链上按订单签的最大费率先收，运营方事后把多收的退回去**。退完之后留在模块里的才是实际收入。
+问题来了：运营方想灵活定价。不同市场不同价，做市商要返佣，活动期间要减免。难道每次都让用户重签一遍订单？
 
-## 一、直觉
+一句话答案：**不重签。链上先按用户签的最大费率收，运营方事后把多收的差额退回去。** 退完之后留在模块里的，才是真正的收入。这个"退款人"就是 FeeModule。
 
-订单里的 `feeRateBps` 是用户同意的**上限**，不是实际费率。FeeModule 是 Exchange 的 operator：Exchange 把费用付给 `msg.sender`，也就是 FeeModule；FeeModule 再按运营方给的「意图费用」把差额退给下单人。
+## 二、先看一个数字
+
+> 名词先放这里：`bps` (basis points，基点) 是万分之一，200bps = 2%。
+
+小明挂了一张买单：买 100 份 YES，价格 0.40，花 40 USDC。他签的费率是 200bps。
+
+1. Exchange 按签名费率收：**2.0 份 YES**（怎么算出 2.0，下一节讲）。
+2. 运营方这笔只想收 **1.5 份**（这叫"意图费"，intent fee）。
+3. FeeModule 退给小明 **0.5 份**。小明最终拿到 98.5 份，FeeModule 净收 1.5 份。
+
+```mermaid
+flowchart LR
+  OPR["运营方<br/>撮合 + 报意图费 1.5"] --> FM["FeeModule"]
+  FM -->|"matchOrders"| EX["Exchange"]
+  EX -->|"按签名费率收 2.0 份<br/>付给调用者"| FM
+  FM -->|"退差额 0.5 份"| U["下单人小明"]
+  FM -.->|"净收 1.5 份<br/>留在模块里"| BANK["待提取的收入"]
+```
+
+关键在箭头方向：Exchange 把费用付给**调用它的人**（`msg.sender`），而调用它的正是 FeeModule，所以费用先落在 FeeModule 手里，再由它退差额。
+
+用两个公式记住这件事：
 
 ```
-实际净收 = min(Exchange 按签名费率算出的费, 运营方意图费)
 退款     = max(0, Exchange 费 − 运营方意图费)
+实际净收 = min(Exchange 费, 运营方意图费)
 ```
 
-用户永远不会被多收：退款只会让他付得更少，而且最大值被自己签的费率封顶。
+小明永远不会被多收：退款只会让他付得更少，而最多的上限是他自己签的费率。
 
-## 二、从零推导
+> ⚖️ **这条的边界**：「用户永远不会被多收」的前提是：用户签的 `feeRateBps` 已经是他愿意付的最大值。FeeModule 只保证实际净收不超过签名费率，不保证签名费率本身合理。
 
-**2.1 费用怎么算（链上公式）。** 价格 `p`，手续费率 `r = feeRateBps / 10000`：
+## 三、Exchange 的费到底怎么算
 
-- 买单，费用以**拿到的代币**计：`fee = r × min(p, 1−p) × tokens / p`
-- 卖单，费用以**拿到的抵押品**计：`fee = r × min(p, 1−p) × tokens`
+先给结论，再用小明的例子验证。价格记为 `p`（0 到 1 之间），费率记为 `r`（200bps 就是 0.02）。
 
-`min(p, 1−p)` 的含义：费用在 p=0.5 最大，向两端对称变小，价格越确定费越少。这是源码的实际形状，设计动机仓库没写，不下断言。
+- **买单**：费用以**拿到的代币**计，`fee = r × min(p, 1−p) × 份数 / p`
+- **卖单**：费用以**拿到的 USDC** 计，`fee = r × min(p, 1−p) × 份数`
 
-**2.2 谁拿到费。** Exchange 撮合时，费用从成交所得里扣出，转给调用者（`msg.sender`，即 operator），注释写「Fees are collected by the Operator implicitly」。operator 换成 FeeModule 合约后，费用先落在 FeeModule。
+代入小明：买单 `0.02 × min(0.4, 0.6) × 100 / 0.4 = 0.02 × 0.4 × 100 / 0.4 = 2` 份。
 
-**2.3 退款怎么算。** 模块用 Exchange 同一套公式重算「Exchange 实际收了多少」，减去运营方给的意图费，若为正就退给下单人，若 ≤ 0 退 0。所以运营方想多收也收不到，封顶是 Exchange 按订单签名费率算的数。
+再看一张卖单：卖 100 份，价格 0.70，得 70 USDC，仍是 200bps。`0.02 × min(0.7, 0.3) × 100 = 0.02 × 0.3 × 100 = 0.6` USDC。
 
-## 三、对照源码
+**`min(p, 1−p)` 是什么形状？** 它在 p=0.5 最大，往两端对称变小。同样卖 100 份、200bps：
+
+| 价格 | 0.05 | 0.25 | 0.50 | 0.75 | 0.95 |
+|---|---|---|---|---|---|
+| 费（USDC） | 0.1 | 0.5 | 1.0 | 0.5 | 0.1 |
+
+直觉：价格越接近 0 或 1，结果越"确定"，费就越少；最不确定的 0.5 收得最多。这是源码的实际形状，设计动机仓库里没写，这里不下断言。
+
+**买单和卖单的一个重要区别：收的东西不一样。**
+
+| | 买单 | 卖单 |
+|---|---|---|
+| 费用单位 | 拿到的**代币**（YES/NO 份） | 拿到的 **USDC** |
+| 退款单位 | 代币（`id = order.tokenId`） | USDC（`id = 0`） |
+| 小明的例子 | 收 2.0 份 | 收 0.6 USDC |
+
+```mermaid
+flowchart TB
+  ORD{"订单方向"} -->|"买单"| B["费用从成交的代币里扣<br/>fee = r·min(p,1-p)·份数/p"]
+  ORD -->|"卖单"| S["费用从成交的 USDC 里扣<br/>fee = r·min(p,1-p)·份数"]
+  B --> RB["退款是代币"]
+  S --> RS["退款是 USDC"]
+```
+
+## 四、动手：调费率、看曲线、看退款
+
+```interactive type="fee-curve-lab"
+```
+
+**试一试：**
+
+1. 保持默认（买单、200bps、价格 0.40、100 份、意图费 1.5），读右下角四个数：Exchange 收 2、退 0.5、净收 1.5。这正是第二节小明的例子。
+2. 把意图费拖到 0：退款变成 2，净收 0（全退）。再拖到 2 以上：退款变 0，出现"被封顶"的提示，净收停在 2，多报的收不到。
+3. 切到卖单，价格拖到 0.70、意图费 0.4：Exchange 收 0.6 USDC，退 0.2，净收 0.4。然后拖价格，看蓝色曲线在 0.50 最高、两侧对称下降；再把费率拖到 1000，感受上限。
+4. 切回买单，对比虚线（折成 USDC 的价值，严格对称）与实线（按代币计，因为除以 p 而不对称）。
+
+## 五、应用
+
+**做市与定价（金融 / 投资）。** 运营方想给做市商返佣，只需把他的意图费报低。同样一笔「买 100 份 @0.40、签名 200bps」，意图费 0 就是全退 2.0 份，等于零费率。普通用户报 1.5，每笔净收 1.5 份、退 0.5 份。如果一天有 1000 笔这样的订单，退款共 500 份，净收共 1500 份。用户端体验是：我只签了一次费率上限，实际付多少由运营方决定，而且不会超过我签的数。
+
+**套利与成本核算（投资）。** 想算一笔买单的真实成本，别忘了费用以代币计：买 100 份 @0.40 付 40 USDC，到手不是 100 份，而是 100 减去实际净费。意图费 1.5 时到手 98.5 份，每份摊下来比 0.40 略高。卖单则从 USDC 里扣，70 USDC 到手 69.6。另外，价格靠近 0.5 时费最高：卖 100 份、1000bps（上限）、价格 0.50，Exchange 费是 5 USDC，这是同样数量下最贵的位置。
+
+**对接与测试（软件工程）。** 对接方要点三条：一，`matchOrders` 与 `withdrawFees` 都是 `onlyAdmin`，调用账号必须是 FeeModule 的 admin；二，FeeModule 本身要被 `exchange.addOperator` 加为 operator，才能调 Exchange；三，意图费作为参数传入，合约不校验来源。测试时把五个表格数字当断言（Exchange 收多少、退多少、净收多少），再加上"意图费高于签名上限，退 0"这个边界。
+
+## 六、NegRiskFeeModule：只多了授权
+
+NegRisk 版继承 FeeModule，只在构造里多了两行授权。原因是 NegRisk Exchange 的 `getCtf()` 返回的是 Adapter（见 [06 章 3.8](06-neg-risk.md)），退款和提款的 ERC1155 转账最终走 Adapter 的 `safeTransferFrom`，那里要求 `isApprovedForAll`，而发送方和调用方又都是 FeeModule 自己，所以要自授权。
+
+```mermaid
+flowchart LR
+  OPR["运营方"] -->|"matchOrders 带意图费"| FM["NegRiskFeeModule"]
+  FM -->|"matchOrders"| EX["NegRiskCtfExchange"]
+  EX -->|"费用付给 msg.sender"| FM
+  FM -->|"退差额"| MK["下单人"]
+  FM -->|"withdrawFees"| TR["Collector 与金库"]
+  EX -->|"ctf 即 Adapter"| NRA["NegRiskAdapter"]
+  FM -->|"代币转账经 Adapter"| NRA
+```
+
+部署清单只有三条：
+
+1. `NegRiskAdapter.addAdmin(exchange)` 与 `addAdmin(feeModule)`；
+2. `exchange.addOperator(feeModule)`；
+3. `feeModule.addAdmin(运营账号)`。
+
+USDC 一侧不需要这套授权，因为 `id == 0` 时直接转 USDC。
+
+## 七、边界（务必看）
+
+- **意图费是运营方自报的**：`takerFeeAmount`、`makerFeeAmounts` 作为参数传入，合约只靠 `onlyAdmin` 把关。运营方可以传 0 全退，也可以传大于签名上限的数（此时退款为 0，实收仍封顶在 Exchange 费）。
+- **权限集中**：FeeModule 既是 Exchange 的 operator，又是 Adapter 的 admin，持有对应私钥的账号权限很大，这与 06 章 7.6 是同一个问题。
+- **退款与撮合在同一笔交易**：任何一步 revert 整笔回滚；单笔里 maker 越多 gas 越高。
+- **版本问题**：本章七参数签名只对新版成立，NegRisk 仓库钉的是旧版（只有 `makerFeeRate` 一个参数）。线上实际用哪版，本地资料里**未能核实**，详见下面的折叠块。
+
+<details>
+<summary>版本差异详情（务必看）</summary>
+
+以本地克隆为准：`exchange-fee-module` @ `1a3c31c`（路径前缀 `exchange-fee-module/src/`）；`ctf-exchange` @ `ed5c770`（前缀 `ctf-exchange/src/exchange/`）；`neg-risk-ctf-adapter` @ `f78b35b`。neg-risk 仓库 submodule 锁定的 FeeModule 提交是 `9abb8cd`，**现已取到并 diff**（lab-report §7 第 1 条），与本章版本**不一致**。
+
+- **本章的七参数签名 `matchOrders(takerOrder, makerOrders, takerFillAmount, takerReceiveAmount, makerFillAmounts, takerFeeAmount, makerFeeAmounts)` 只对新版 `exchange-fee-module@1a3c31c` 成立。**
+- **NegRisk 仓库钉的旧版 `exchange-fee-module@9abb8cd`**：`matchOrders(takerOrder, makerOrders, takerFillAmount, makerFillAmounts, makerFeeRate)`，**只有一个费率参数 `makerFeeRate`**；**没有** `takerReceiveAmount`、`takerFeeAmount`、`makerFeeAmounts`，**没有** `Collector`（也没有 `NegRiskFeeModule.sol`，后者在 neg-risk 仓库自己的 `src/` 里）。
+- 旧版接的 `ctf-exchange@2745c30` 还没有 `POLY_1271`（见 [06 章开头的版本差异框](06-neg-risk.md)）。
+- 所以"意图费 / 退款"的七参数模型、本章的数字与 Foundry 实测，都是**新版**的行为；对 NegRisk 实际部署的旧版（只有 `makerFeeRate`）不能照搬。
+
+</details>
+
+<details>
+<summary>合约源码走读与 Foundry 实测（文件:行号）</summary>
 
 **`FeeModule.sol`**（`exchange-fee-module/src/`）
 
@@ -70,9 +169,11 @@ FeeModule 的 README 第 3 行就一句话：「proxies the Exchange's `matchOrd
 - `:339-345` `_chargeFee` 只在 `fee > 0` 时转账并发 `FeeCharged`。
 - 调用 `matchOrders` 要有 `onlyOperator`（`CTFExchange.sol`），所以部署时要 `exchange.addOperator(feeModule)`（`test/dev/FeeModuleTestHelper.sol` 的设置段）。
 
-## 四、带数字走一遍（脚本验算）
+**NegRisk 版授权的源码位置**：`NegRiskFeeModule`（本仓 `neg-risk-ctf-adapter/src/NegRiskFeeModule.sol:10-15`，`exchange-fee-module/src/NegRiskFeeModule.sol` 内容相同）构造函数对真 CTF 做 `setApprovalForAll(adapter, true)` 与 `setApprovalForAll(address(this), true)`；`NegRiskAdapter.safeTransferFrom` 是 `onlyAdmin`（`NegRiskAdapter.sol:198-207`），并检查 `ctf.isApprovedForAll(_from, msg.sender)`。部署清单见 `test/NegRiskFeeModule/NegRiskFeeModuleTestHelper.sol:64-76`。
 
-6 位精度，签名费率 200bps（2%）。数字来自文末 `<details>` 里的脚本，它是 `CalculatorHelper` 的整数版复刻。
+> 实测：everything-solidity/prediction-market/test/FeeModule.t.sol::test_refund_makerBuy_intent1_5（买 100 份 @0.40、200bps、意图费 1.5：Exchange 先收 2.0 份，退给 alice 0.5 份，FeeModule 净收 1.5，alice 最终 98.5 份）、test_refund_makerBuy_intent0_refundsAll（意图费 0：全退，alice 100 份）、test_refund_makerBuy_intentAboveSigned_capped（意图费 2.5 > 签名上限：退 0，净收封顶 2.0）、test_refund_takerSell_0_7（卖 100 份 @0.70：Exchange 收 0.6 USDC，意图 0.4，退 0.2，bob 实得 69.6，FeeModule 净收 0.4），forge 输出见 [合约实测报告](08-lab-report.md)。另见 test_onlyAdminCanMatch_andWithdraw（`matchOrders` 与 `withdrawFees` 都是 `onlyAdmin`）。这些测试跑的是新版 FeeModule，不是 NegRisk 钉的旧版；`NegRiskFeeModule` 与 NegRisk Exchange 的联动**未实测**（工程 README「已知限制」第 2 条）。
+
+完整数字表（200bps，6 位精度）：
 
 | 场景 | Exchange 收 | 运营方意图费 | 退款 | 净收 |
 |---|---|---|---|---|
@@ -81,10 +182,6 @@ FeeModule 的 README 第 3 行就一句话：「proxies the Exchange's `matchOrd
 | 同上 | 2.0 份 | 2.5（高于签名） | 0 | 2.0 份（封顶） |
 | 卖 100 份 @0.70（得 70 USDC），收 USDC | 0.6 USDC | 0.4 | 0.2 USDC | 0.4 USDC |
 | 同上 | 0.6 USDC | 0.6 | 0 | 0.6 USDC |
-
-手算核对：买单 `200 × 0.4 × 100 / (0.4 × 10000) = 2`；卖单 `200 × 0.3 × 100 / 10000 = 0.6`。形状：卖 100 份、200bps，价格 0.05 / 0.25 / 0.50 / 0.75 / 0.95 的费分别为 0.1 / 0.5 / 1.0 / 0.5 / 0.1 USDC，对称，在 0.5 最大。
-
-> 实测：everything-solidity/prediction-market/test/FeeModule.t.sol::test_refund_makerBuy_intent1_5（买 100 份 @0.40、200bps、意图费 1.5：Exchange 先收 2.0 份，退给 alice 0.5 份，FeeModule 净收 1.5，alice 最终 98.5 份）、test_refund_makerBuy_intent0_refundsAll（意图费 0：全退，alice 100 份）、test_refund_makerBuy_intentAboveSigned_capped（意图费 2.5 > 签名上限：退 0，净收封顶 2.0）、test_refund_takerSell_0_7（卖 100 份 @0.70：Exchange 收 0.6 USDC，意图 0.4，退 0.2，bob 实得 69.6，FeeModule 净收 0.4），forge 输出见 [合约实测报告](08-lab-report.md)。另见 test_onlyAdminCanMatch_andWithdraw（`matchOrders` 与 `withdrawFees` 都是 `onlyAdmin`）。这些测试跑的是新版 FeeModule，不是 NegRisk 钉的旧版；`NegRiskFeeModule` 与 NegRisk Exchange 的联动未实测（工程 README「已知限制」第 2 条）。
 
 <details>
 <summary>验算脚本与输出（Python）</summary>
@@ -121,38 +218,12 @@ SELL 200bps 价 0.05/0.25/0.50/0.75/0.95: 费 0.1 / 0.5 / 1.0 / 0.5 / 0.1
 
 </details>
 
-## 五、NegRiskFeeModule：只多了授权
-
-```mermaid
-flowchart LR
-  OPR["运营方"] -->|"matchOrders 带意图费"| FM["NegRiskFeeModule"]
-  FM -->|"matchOrders"| EX["NegRiskCtfExchange"]
-  EX -->|"费用付给 msg.sender"| FM
-  FM -->|"退差额"| MK["下单人"]
-  FM -->|"withdrawFees"| TR["Collector 与金库"]
-  EX -->|"ctf 即 Adapter"| NRA["NegRiskAdapter"]
-  FM -->|"代币转账经 Adapter"| NRA
-```
-
-`NegRiskFeeModule`（本仓 `neg-risk-ctf-adapter/src/NegRiskFeeModule.sol:10-15`，`exchange-fee-module/src/NegRiskFeeModule.sol` 内容相同）继承 `FeeModule`，构造函数只多两行：对真 CTF `setApprovalForAll(adapter, true)` 与 `setApprovalForAll(address(this), true)`。原因：`FeeModule` 里 `ctf = exchange.getCtf()`，而 NegRiskCtfExchange 的 `getCtf()` 是 Adapter（见 [06 章 3.8](06-neg-risk.md)），所以退款与提款走的 ERC1155 转账落到 `NegRiskAdapter.safeTransferFrom`：`onlyAdmin`（`NegRiskAdapter.sol:198-207`），并检查 `ctf.isApprovedForAll(_from, msg.sender)`，当 `_from` 与 `msg.sender` 都是 FeeModule 时，要自授权才过。因此部署清单（见 `test/NegRiskFeeModule/NegRiskFeeModuleTestHelper.sol:64-76`）：
-
-1. `NegRiskAdapter.addAdmin(exchange)` 与 `addAdmin(feeModule)`；
-2. `exchange.addOperator(feeModule)`；
-3. `feeModule.addAdmin(运营账号)`。
-
-USDC 一侧不需要这套，因为 `id == 0` 时直接转 USDC。
-
-## 六、⚖️ 安全与边界
-
-> ⚖️ **这条的边界**：「用户永远不会被多收」成立的前提是：用户签的 `feeRateBps` 已是他愿意付的最大值。FeeModule 只保证实际净收 ≤ 签名费率，不保证签名费率本身合理。
-
-- **意图费是运营方自报的**：`takerFeeAmount`、`makerFeeAmounts` 作为参数传入，合约不校验它们的来源，只靠 `onlyAdmin`（`FeeModule.sol:50`）。运营方可以传 0 全退，也可以传大于签名上限的数（此时退款为 0，实收仍封顶在 Exchange 费）。
-- **FeeModule 是 Exchange 的 operator 也是 Adapter 的 admin**，持有这个私钥的账号权限很大，这一点和 06 章 7.6 同一个问题。
-- **退款与撮合同一笔交易**，任何一步 revert 整笔回滚；单笔里 maker 越多 gas 越高。
-- 部署版本与此处代码是否一致：NegRisk 钉的是旧版（只有 `makerFeeRate` 一个参数），与本章新版**不一致**（见开头版本差异框）；线上实际用哪版，未能核实。
+</details>
 
 ## 主旨
 
-用户签一个费用上限，运营方用 FeeModule 事后退到它想收的数；NegRisk 版只是让这一切在「ctf 是 Adapter」的前提下还能转账。
+用户签的是费用**上限**，运营方用 FeeModule 事后退到它想收的数；NegRisk 版只是让这一切在「ctf 是 Adapter」的前提下还能转账。
 
-读完你现在能做的：口算一笔订单的 Exchange 费与退款，说清 NegRisk 版部署需要哪几条授权。接下来回到全局：[06 NegRisk 多结果市场](06-neg-risk.md)。
+**你现在能做什么**：口算一笔订单的 Exchange 费与退款（买单看代币、卖单看 USDC），判断意图费会不会被封顶，并说清 NegRisk 版部署需要哪几条授权。
+
+**接下来**：回到全局，读 [06 NegRisk 多结果市场](06-neg-risk.md)；想看这些数字的原始 Foundry 输出，读 [合约实测报告](08-lab-report.md)。

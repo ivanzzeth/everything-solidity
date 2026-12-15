@@ -2,50 +2,65 @@
 authors: [ivanzzeth]
 created: 2026-12-15
 status: stable
-description: "CTFExchange 原理与架构"
+description: "CTFExchange 原理与架构:订单是签名消息,撮合在链下,成交才上链;买 YES 遇上买 NO 也能成交(MINT),两个卖单也能(MERGE)。含可玩的撮合判定原型。"
 ---
 
 # CTFExchange 原理与架构:链下撮合、链上结算
 
-> 引用约定:`文件:行号` 均指 `prediction-market/lib/ctf-exchange/src/exchange/` 下的文件(仓库 HEAD `ed5c770`,已被官方标记为归档,README 指向 V2,V2 本文档未覆盖)。
-> 数字与行为以源码和脚本为准;本章所有数字都由文末 `<details>` 里的脚本验算过,并在真实合约上用 Foundry 复跑了一遍(见各节「实测」行与 [合约实测报告](08-lab-report.md),与 Python 验算无数值不一致)。
-> 版本提醒:本章讲的是 `ctf-exchange@ed5c770`(含 `POLY_1271`)。neg-risk 仓库钉的子模块是更老的 `ctf-exchange@2745c30`(只有 EOA / POLY_PROXY / POLY_GNOSIS_SAFE 三种签名类型,无 `POLY_1271`),细节见 [06 章开头的版本差异框](06-neg-risk.md)。
+你想买 YES,挂了一张"0.60 买 100 份"。另一个人想买 NO,挂了"0.40 买 100 份"。两个人都是**买单**,按常理永远成交不了——可这家交易所偏偏把你们撮合上了,而且没有任何一个卖家。
 
-## 0. 钩子:常见的三连问
+这是怎么做到的?订单到底在不在链上?交易所能不能偷偷改你的价?这一篇把这几件事一件一件讲清楚,最后让你自己摆订单,看合约怎么判。
 
-> "预测市场为什么不用 AMM,也不把订单簿全放链上?订单到底上不上链?两个都是'买单'的人,怎么也能成交?"
+## 一、先看全局:订单是签名,成交才上链
 
-三句话答案:
+三句话:
 
-1. 订单是**签名消息**,挂单、撤单、改价都在链下撮合引擎里发生,**零 gas、毫秒级**;只有"成交"才上链,合约只做验签、记账、原子交换。
-2. 链上合约**不托管**:资金一直在用户钱包里,运营商(operator)只能拿着用户已签名的订单去调 `matchOrders`,价格、数量、费率上限都被签名钉死。
-3. 因为 YES + NO = 1 USDC(见 [第 2 章](02-conditional-tokens.md)),"买 YES 的人"和"买 NO 的人"其实是一对对手:合约用抵押品 `split` 出一对代币分给两人,这叫 MINT;"两个卖单"反过来 `merge` 回抵押品,叫 MERGE。
+1. **订单是一条签了名的消息**,不是一笔交易。挂单、撤单、改价都在链下的撮合引擎里发生,零 gas、毫秒级。
+2. **只有成交才上链**。链上合约(Exchange)只做三件事:验签名、按签名里写死的价格记账、原子地交换资产。
+3. **合约不托管你的钱**。资金一直在你自己的钱包里,运营商(operator)只能拿着你签过名的订单去调 `matchOrders`,价格、数量、费率上限都被你的签名钉死。
 
-## 1. 直觉
+```mermaid
+flowchart LR
+  U1["用户 A 钱包<br/>签名订单"] -->|"提交签名订单"| ME["链下撮合引擎<br/>订单簿 风控 撤单"]
+  U2["用户 B 钱包<br/>签名订单"] -->|"提交签名订单"| ME
+  ME -->|"撮合结果"| OP["Operator 账户<br/>onlyOperator"]
+  OP -->|"matchOrders"| EX["CTFExchange"]
+  AD["Admin<br/>暂停 注册 设工厂 增删角色"] -.->|"配置"| EX
+  EX -->|"MINT 调 splitPosition<br/>MERGE 调 mergePositions"| CTF["ConditionalTokens"]
+  EX -->|"transferFrom<br/>safeTransferFrom"| W["用户钱包资产<br/>USDC 与 ERC1155"]
+```
 
-### 1.1 三种撮合架构的取舍
+为什么不用 AMM(曲线定价),也不把订单簿整个放链上?
 
 | 方案 | 好处 | 代价 |
 |---|---|---|
-| AMM(曲线定价) | 随时有对手方,不需要做市商在线 | 大单滑点;预测市场终局价格 0 或 1,LP 面对"知情交易者"风险高 |
+| AMM(曲线定价) | 随时有对手方,不需要做市商在线 | 大单滑点;预测市场终局价格 0 或 1,流动性提供者面对"知情交易者"风险高 |
 | 全链上订单簿 | 完全透明 | 每次挂单、改价、撤单都是交易;做市商要高频改价,gas 与出块延迟让撤单追不上成交 |
-| 链下撮合 + 链上结算(本合约) | 挂撤单免费,深度好;成交原子、非托管 | 撮合顺序、是否撮合由运营商决定(活性与公平性要信任运营商,见 §3.7) |
+| 链下撮合 + 链上结算(本合约) | 挂撤单免费,深度好;成交原子、非托管 | 撮合顺序、是否撮合由运营商决定(要信任运营商的活性与公平,见折叠块「角色与信任边界」) |
 
 > 上表是通用架构比较;"某产品最初用过 AMM"之类历史说法**未能在本地源码核实**,别当事实讲。
 
-### 1.2 互补性:两本订单簿合成一本
+## 二、一张订单到底签了什么
 
-一个二元市场有两种代币:YES(记作 A)和 NO(记作 A')。链上恒等式:1 个 A + 1 个 A' = 1 个抵押品 C。所以价格满足 p(A) + p(A') = 1:
+先用一个小例子:你想用 50 USDC 买 100 份 YES。你签的不是"我要买 100 份",而是一句话:
 
-- "买 A @0.6"在经济上等价于"卖 A' @0.4"。
-- 若有人**买 A @0.6**、另一人**买 A' @0.4**,两人加起来正好凑够 1 USDC。不需要任何卖家:合约拿这 1 USDC `split` 成一对 (A, A'),各发一个——这就是 **MINT**。
-- 若有人**卖 A @0.4**、另一人**卖 A' @0.6**,合约把两人的代币 `merge` 回 1 USDC,各分一份——这就是 **MERGE**。
+> **我最多付出 50 USDC,至少要换回 100 份 YES。**
 
-没有 MINT/MERGE,买 YES 的人只能等卖 YES 的人,NO 簿里的流动性完全帮不上忙;有了它,**YES 簿与 NO 簿是同一本簿的两个视角**,价差更窄,成交更多。
+价格 = 付出 ÷ 得到 = 50 ÷ 100 = 0.50。卖单反过来:"给出 100 份,至少换回 45 USDC",价格 = 45 ÷ 100 = 0.45。
 
-## 2. 从零推导
+一笔成交只需要满足三件事,**用户保护完全来自这三条**,运营商没有别的杠杆:
 
-### 2.1 订单 = 一份带汇率的授权
+1. 双方价格"交叉"(买方愿出的不低于卖方要的);
+2. 成交量不超过订单的剩余额度;
+3. 你实际收到的不少于签名价隐含的数量(向下取整)。
+
+带数字:订单"付 50 要 100"(价格 0.5),成交 33 份对应你付出 `33 × 50 ÷ 100 = 16.5`,向下取整成 16。合约里的整数除法永远往不利于运营商撮合的方向舍,用户每笔最多少拿 1 个最小单位。
+
+订单里的字段(价格、数量、过期时间、nonce、费率上限、签名类型……)都是为了防"被篡改、被重复吃掉、被重放、乱收费"设计的。逐字段的表放在折叠块里,想对照源码再展开。
+
+<details>
+<summary>展开:Order 结构逐字段、一条订单要防哪些事(含 `文件:行号`)</summary>
+
 
 用户签的不是"我要买 100 份",而是一句话:**我最多付出 `makerAmount` 个 makerAsset,至少要换回 `takerAmount` 个 takerAsset。** 于是:
 
@@ -55,7 +70,7 @@ description: "CTFExchange 原理与架构"
 
 一笔成交只需满足三件事:① 双方价格"交叉"(`isCrossing`);② 成交量不超过订单剩余 `remaining`;③ 实际收到 ≥ 签名价隐含的数量(`taking = making × takerAmount ÷ makerAmount`,向下取整)。**用户保护完全来自这三条**,运营商没有别的杠杆。
 
-### 2.2 一条订单要防哪些事 → 设计出哪些字段
+#### 2.2 一条订单要防哪些事 → 设计出哪些字段
 
 | 要防的事 | 对策 | 落在哪 |
 |---|---|---|
@@ -66,25 +81,7 @@ description: "CTFExchange 原理与架构"
 | 运营商乱收费 | 费率入签名,且不得超过 `MAX_FEE_RATE_BIPS` | `Fees.sol:8`,`Trading.sol:73` |
 | 两张价格不匹配的单被硬凑 | `isCrossing` | `CalculatorHelper.sol:63-84` |
 
-### 2.3 手续费为什么是 min(p, 1−p)
-
-要求:通过 MINT/MERGE,"卖 A @0.99"与"买 A' @0.01"本质是同一笔交易的两个形态,**应交同样价值的费**(这就是"对称费",`docs/Overview.md` 的 Fees 一节)。设价值型费用 = r · g(p) · t(t 为份额数)。
-
-- 卖 A @p:收抵押品,直接收费,`fee = r · g(p) · t`(单位:抵押品)。
-- 买 A' @(1−p):收的是代币,费用以代币计,折回价值要乘价格 (1−p),所以代币费 = `r · g(1−p) · t / (1−p)`。
-- 对称要求 g(p) = g(1−p)。最简单的取法 `g(p) = min(p, 1−p)`(两端都趋于 0:极端价格下赢面几乎确定,收费低;50% 最高)。
-
-于是源码里 BUY 与 SELL 两个分支(`CalculatorHelper.sol:37-45`)只差一个 `÷ price`,正是"代币计价 vs 抵押品计价"的换算。
-
-## 3. 对照源码走读
-
-### 3.1 合约怎么拼起来
-
-`CTFExchange.sol:22-34` 是一堆 mixin 的多重继承:`Auth`(角色)、`Assets`(抵押品与 CTF 地址)、`Fees`、`Pausable`、`AssetOperations`(转账与 split/merge)、`Hashing("Polymarket CTF Exchange","1")`(第 29 行)、`NonceManager`、`Registry`、`Signatures`、`Trading`(撮合核心)。`BaseExchange.sol:7` 继承 `ERC1155Holder`(能接收 ERC1155)和自带的 `ReentrancyGuard`。
-
-三个入口都是 `nonReentrant onlyOperator notPaused`:`fillOrder`(`CTFExchange.sol:61`)、`fillOrders`(`:68`)、`matchOrders`(`:82-89`)。`fillOrder` 是**运营商自己当对手方**(用自己的资产成交,`Trading.sol:89-109`);`matchOrders` 才是用户对用户。
-
-### 3.2 Order 结构逐字段(`OrderStructs.sol:8-37`)
+#### 3.2 Order 结构逐字段(`OrderStructs.sol:8-37`)
 
 | 字段 | 含义与源码要点 |
 |---|---|
@@ -104,7 +101,171 @@ description: "CTFExchange 原理与架构"
 
 > 版本提示:`POLY_1271 = 3` 只在 `ed5c770` 里有;`2745c30`(neg-risk 钉的版本)的 `SignatureType` 只有前三种、`Signatures.sol` 里没有 1271 校验(lab-report §7 第 1 条,已 diff)。
 
-### 3.3 EIP-712 域与 order hash
+
+</details>
+
+## 三、互补性:买 YES 的人和买 NO 的人,其实是一对
+
+[上一章讲过](02-conditional-tokens.md):1 个 YES(记作 A)+ 1 个 NO(记作 A')= 1 USDC 抵押品。所以价格满足 `p(A) + p(A') = 1`。
+
+带数字:
+
+- "买 A @0.60"在经济上等价于"卖 A' @0.40"——你愿意为 YES 付 0.60,就等于你愿意把 NO 以 0.40 卖出。
+- 有人**买 A @0.60**,另一人**买 A' @0.40**:0.60 + 0.40 = 1.00,刚好凑够 1 USDC。不需要任何卖家,合约拿这 1 USDC 去 `split`,铸出一对 (A, A'),一人一个。这叫 **MINT**。
+- 有人**卖 A @0.40**,另一人**卖 A' @0.60**:合约把两人的代币 `merge` 回 1 USDC,各分一份。这叫 **MERGE**。
+- 一买一卖、同一种代币(买 A 遇卖 A):双方直接对换,不碰抵押品。这叫 **NORMAL**。
+
+没有 MINT/MERGE,买 YES 的人只能等卖 YES 的人,NO 簿里的流动性完全帮不上忙。有了它,**YES 簿与 NO 簿是同一本簿的两个视角**,价差更窄,成交更多。
+
+```mermaid
+flowchart TD
+  S["taker 与 maker 的 side"] --> Q1{"side 相同吗"}
+  Q1 -->|"一买一卖"| N["NORMAL<br/>tokenId 必须相同<br/>直接对换"]
+  Q1 -->|"都是 BUY"| M["MINT<br/>tokenId 互为 complement<br/>买价之和不小于 1"]
+  Q1 -->|"都是 SELL"| G["MERGE<br/>tokenId 互为 complement<br/>卖价之和不大于 1"]
+  M --> Sp["splitPosition<br/>抵押品变一对代币"]
+  G --> Mg["mergePositions<br/>一对代币变抵押品"]
+```
+
+类比到此为止:"买 YES = 卖 NO"只在**价格**层面成立;在合约里它们是两种不同的 tokenId、两条不同的账,所以才需要 MINT/MERGE 这套机制把两本簿接起来。
+
+## 四、带数字走一遍三种撮合
+
+约定:份额与 USDC 都写成"整数个"(源码里是 ×1e6)。下面每个例子都在真实合约上用 Foundry 复跑过(见 [合约实测报告](08-lab-report.md))。
+
+### 4.1 NORMAL:买单遇卖单
+
+alice 挂了"买 100 份 A @0.40"(付 40 USDC)。bob 主动来卖 100 份,他签的底价是 0.30。
+
+- 成交价取**挂单的 maker 的价格** 0.40,不是 bob 的 0.30。
+- bob 收 100 × 0.40 = 40 USDC;alice 付 40 USDC,得 100 份 A。
+- bob 本来最低只要 30,实际多拿了 **10 USDC——这叫价格改善(price improvement),归 taker**。
+- 规律:taker 是买方,价格改善表现为**退款**;taker 是卖方,表现为**多收款**。
+
+### 4.2 MINT:两个买单,抵押品 split
+
+alice 买 100 A @0.60,bob 买 100 A' @0.40(bob 是 taker)。0.60 + 0.40 = 1.00,交叉。
+
+1. 两人的 USDC 拉进 Exchange:60 + 40 = 100。
+2. `splitPosition` 用 100 USDC 铸出 100 个 A 和 100 个 A'。
+3. 100 A 发给 alice,100 A' 发给 bob。
+4. 100 USDC 现在锁在 CTF 里,支撑这 100 对代币。
+
+价格改善版:bob 愿意付 0.65(65 买 100 A'),alice 付 0.40。bob 实际只需付 `1 − 0.40 = 0.60`,即 60,**多的 5 USDC 退给 bob**。
+
+### 4.3 MERGE:两个卖单,merge 回抵押品
+
+alice 挂"卖 100 A @0.40",bob 主动卖 100 A',底价 0.50。0.40 + 0.50 = 0.90 ≤ 1,交叉。
+
+1. 两人的代币拉进 Exchange:100 A 和 100 A'。
+2. `mergePositions` 把 100 对代币合回 100 USDC。
+3. alice 按自己的价拿 40;剩下 60 给 bob。
+4. bob 底价是 50,实收 60,**多得 10,是价格改善**。
+
+### 4.4 什么时候撮合不上
+
+- 一买一卖:买价必须 ≥ 卖价。BUY 0.60 遇 SELL 0.65 → 不交叉。
+- 两个买(MINT):买价之和必须 ≥ 1。0.60 + 0.35 = 0.95 → 不交叉。
+- 两个卖(MERGE):卖价之和必须 ≤ 1。0.45 + 0.60 = 1.05 → 不交叉。
+- 代币对不上:买 A 遇卖 A'(NORMAL 要同一种代币),或两个买单买同一种代币(MINT 要一边 A 一边 A'),都不行。
+
+```mermaid
+flowchart LR
+  subgraph NORMAL["NORMAL 直接对换"]
+    n1["买方 USDC"] --> n2["卖方"]
+    n3["卖方的 A"] --> n4["买方"]
+  end
+  subgraph MINT["MINT 抵押品 split"]
+    m1["买 A 的人 USDC"] --> mx["Exchange"]
+    m2["买 A' 的人 USDC"] --> mx
+    mx -->|"split"| mc["CTF 锁住抵押品"]
+    mc --> m3["A 发给前者<br/>A' 发给后者"]
+  end
+  subgraph MERGE["MERGE 抵押品 merge"]
+    g1["卖 A 的人的 A"] --> gx["Exchange"]
+    g2["卖 A' 的人的 A'"] --> gx
+    gx -->|"merge"| gc["CTF 释放抵押品"]
+    gc --> g3["USDC 分给两人"]
+  end
+```
+
+## 五、动手玩:撮合判定实验室
+
+下面的原型把上面的规则全部写成了代码。左边是 taker,右边是 maker,先点上方的"一键示例"看文章里的三个例子,再自己改。
+
+```interactive type="exchange-match-lab"
+```
+
+试一试:
+
+1. 点"MINT:买 A 遇买 A'",再把 taker 的价格从 0.40 拉到 0.65:合计要付的 USDC 变多了吗?看"taker 价格改善"变成 5.00,CTF 里抵押品仍是 100.00,多出来的被退回。
+2. 点"MERGE",把 maker 的价格从 0.40 拉到 0.60:0.60 + 0.50 > 1,判定变成"不能撮合"。再把 taker 底价降到 0.30,又能成交了。
+3. 点"NORMAL",把 taker 的代币改成 A':判定变成"不能撮合"(卖 A' 遇买 A 不是同一本账)。再把 maker 也改成卖单:变成 MERGE,因为 0.30 + 0.40 = 0.70 ≤ 1。
+4. 把两边份数改成不同(例如 taker 100、maker 70):成交份数取较小者,余额变化按 70 算。
+
+校验行永远显示合计 0:**钱和代币只是换了位置,MINT/MERGE 只是把抵押品在"USDC"和"一对代币"之间转换。**
+
+## 六、应用:做市、套利、对接、测试
+
+### 做市(金融/投资)
+
+做市商同时在 YES 簿和 NO 簿挂单。假设 YES 的公允价 0.60:挂"买 A @0.58"和"买 A' @0.38"。若两边都被吃掉,合计付 0.58 + 0.38 = 0.96,拿到一对价值恒为 1 的 (A, A'),每对赚 0.04。反过来挂"卖 A @0.62"和"卖 A' @0.42",合计收 1.04,merge 后只需还 1,赚 0.04。MINT/MERGE 让两本簿的流动性能合起来用,做市商不必在单本簿上承担库存风险。
+
+### 套利(投资)
+
+若 YES 簿最优买价 0.62、NO 簿最优买价 0.41,合计 1.03 ≥ 1:任何人只要能让这两张订单被 MINT 撮合,就是用 1 USDC 换来 1.03 的订单价值,差价 0.03 就是套利空间。撮合引擎的职责之一就是发现并撮合这种跨簿机会,所以买卖价之和长期被压在 1 附近。
+
+### 对接合约与测试(软件工程)
+
+- 对接:用户要先 `USDC.approve(exchange)` 和 `CTF.setApprovalForAll(exchange)`;取消订单要用**钱包地址**调 `cancelOrder`/`incrementNonce`;后端"撤单成功"只是后端承诺,想硬取消要上链(见折叠块)。
+- 测试:写撮合测试要断言"Exchange 事后不持有任何资产"和"抵押品守恒"。本章每个数字例子在 `everything-solidity/prediction-market/test/Exchange.t.sol` 里都有对应用例。
+
+## 七、进阶:对照源码(折叠,不挡主线)
+
+<details>
+<summary>手续费为什么是 min(p, 1−p)(推导)</summary>
+
+
+要求:通过 MINT/MERGE,"卖 A @0.99"与"买 A' @0.01"本质是同一笔交易的两个形态,**应交同样价值的费**(这就是"对称费",`docs/Overview.md` 的 Fees 一节)。设价值型费用 = r · g(p) · t(t 为份额数)。
+
+- 卖 A @p:收抵押品,直接收费,`fee = r · g(p) · t`(单位:抵押品)。
+- 买 A' @(1−p):收的是代币,费用以代币计,折回价值要乘价格 (1−p),所以代币费 = `r · g(1−p) · t / (1−p)`。
+- 对称要求 g(p) = g(1−p)。最简单的取法 `g(p) = min(p, 1−p)`(两端都趋于 0:极端价格下赢面几乎确定,收费低;50% 最高)。
+
+于是源码里 BUY 与 SELL 两个分支(`CalculatorHelper.sol:37-45`)只差一个 `÷ price`,正是"代币计价 vs 抵押品计价"的换算。
+
+</details>
+
+<details>
+<summary>合约怎么拼起来、matchOrders 主干、部分成交、注册/暂停/权限/重入、角色与信任边界(含 `文件:行号`)</summary>
+
+#### 3.1 合约怎么拼起来
+
+`CTFExchange.sol:22-34` 是一堆 mixin 的多重继承:`Auth`(角色)、`Assets`(抵押品与 CTF 地址)、`Fees`、`Pausable`、`AssetOperations`(转账与 split/merge)、`Hashing("Polymarket CTF Exchange","1")`(第 29 行)、`NonceManager`、`Registry`、`Signatures`、`Trading`(撮合核心)。`BaseExchange.sol:7` 继承 `ERC1155Holder`(能接收 ERC1155)和自带的 `ReentrancyGuard`。
+
+三个入口都是 `nonReentrant onlyOperator notPaused`:`fillOrder`(`CTFExchange.sol:61`)、`fillOrders`(`:68`)、`matchOrders`(`:82-89`)。`fillOrder` 是**运营商自己当对手方**(用自己的资产成交,`Trading.sol:89-109`);`matchOrders` 才是用户对用户。
+
+#### 3.2 Order 结构逐字段(`OrderStructs.sol:8-37`)
+
+| 字段 | 含义与源码要点 |
+|---|---|
+| `salt` | 纯熵:让参数相同的两张订单 hash 不同;无链上校验,只入哈希 |
+| `maker` | **资金来源**:转账的 from/to 都是它(`Trading.sol:100,103,144`)。Proxy/Safe 用户这里是钱包地址 |
+| `signer` | 签名者。EOA 时必须等于 maker;钱包类型时是钱包背后的 EOA(第 5 章) |
+| `taker` | 0 表示公开单;非 0 则只有该地址能作为 operator 调用,否则 `NotTaker`(`Trading.sol:335-337`)。注意比较的是 `msg.sender`(operator) |
+| `tokenId` | 买/卖的 ERC1155 代币 id。BUY 时它是 takerAsset,SELL 时是 makerAsset(`Trading.sol:281-284`) |
+| `makerAmount` | 最多付出量,**单位是 makerAsset 的最小单位**(抵押品 6 位小数;CTF 份额与抵押品同精度,见 `docs/mixins/Trading.md` 开头) |
+| `takerAmount` | 最少收到量,单位是 takerAsset。`takerAmount == 0` 的"市价式"订单被允许(`CalculatorHelper.sol:64`,测试 `MatchOrders.t.sol:647`) |
+| `expiration` | 0 = 永不过期;`>0` 且 `< block.timestamp` 则 `OrderExpired`(`Trading.sol:67`);恰等于当前时间戳仍有效 |
+| `nonce` | 必须**恰好等于** `nonces[maker]`(`NonceManager.sol:17-19`,`Trading.sol:82`),不是"≥" |
+| `feeRateBps` | 签名内的费率上限基点,`> 1000`(10%)即 `FeeTooHigh`(`Fees.sol:8`,`Trading.sol:73`) |
+| `side` | BUY=0,SELL=1(`OrderStructs.sol:50-55`) |
+| `signatureType` | 0 EOA,1 POLY_PROXY,2 POLY_GNOSIS_SAFE,**3 POLY_1271**(`:39-48`),详见 [下一章](05-signatures-safe.md) |
+| `signature` | **不入哈希**(`ORDER_TYPEHASH` 只有前 12 个字段,`:4-6`) |
+
+> 版本提示:`POLY_1271 = 3` 只在 `ed5c770` 里有;`2745c30`(neg-risk 钉的版本)的 `SignatureType` 只有前三种、`Signatures.sol` 里没有 1271 校验(lab-report §7 第 1 条,已 diff)。
+
+#### 3.3 EIP-712 域与 order hash
 
 - 域:`EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)`,name = `Polymarket CTF Exchange`,version = `1`(`CTFExchange.sol:29`,基类是 OZ `draft-EIP712`,`Hashing.sol:4,13`)。
 - `hashOrder` = `_hashTypedDataV4(keccak256(abi.encode(ORDER_TYPEHASH, salt, maker, ..., side, signatureType)))`(`Hashing.sol:19-39`);`side`、`signatureType` 是枚举,按 `uint8` 编码成 32 字节。
@@ -112,7 +273,7 @@ description: "CTFExchange 原理与架构"
 
 脚本(§4.1)的验证链:先用 EIP-712 规范里的 Ether Mail 官方向量证明实现无误 → 用仓库 broadcast 里的真实部署参数(chainId 137、Exchange 地址 `0x4bFb…982E`)算出 domain separator → 构造示例订单算 struct hash 与 order hash → 签名并 `ecrecover` 回签名者。额外交叉验证:计算得到的 `ORDER_TYPEHASH` 作为常量**出现在 broadcast 里的部署字节码中**(`broadcast/ExchangeDeployment.s.sol/137/deployExchange-latest.json`),说明类型串逐字对得上。
 
-### 3.4 `matchOrders` 主干(`Trading.sol:132-173`)
+#### 3.4 `matchOrders` 主干(`Trading.sol:132-173`)
 
 ```text
 taker 侧:_performOrderChecks → 把 taker 的 making 拉进 Exchange(:140-144)
@@ -142,7 +303,7 @@ taker 收尾:taking 改为 Exchange 里该资产的全部余额(:149,371-375)—
 
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_fee_normal_200bps(alice 买 100 份 @0.40 收 98 份、operator 得 2 份;bob 收 39.2 USDC、operator 得 0.8 USDC)、test_revert_unregisteredToken(`validateOrder` 直接校验才得到 `InvalidTokenId`)、test_revert_mismatchedTokenIds_andInvalidComplement,forge 输出见 [合约实测报告](08-lab-report.md)。
 
-### 3.5 部分成交与订单状态
+#### 3.5 部分成交与订单状态
 
 `OrderStatus{isFilledOrCancelled, remaining}`(`OrderStructs.sol:66-69`)。`_updateOrderStatus`(`Trading.sol:347-369`):
 
@@ -155,14 +316,14 @@ taker 收尾:taking 改为 Exchange 里该资产的全部余额(:149,371-375)—
 > 钱包用户的坑:`cancelOrder`/`incrementNonce` 的 `msg.sender` 必须是 maker,即**钱包地址**;Safe/Proxy 用户得通过钱包执行这笔交易,不能用背后的 EOA 直接调。
 > 另一个坑:**后端里"撤单成功"只是后端承诺**。只要链上订单仍有效且未过期,持有签名的运营商技术上仍能成交它;真要硬取消,得链上取消、nonce 自增或等过期。
 
-### 3.6 资产注册、暂停、权限、重入
+#### 3.6 资产注册、暂停、权限、重入
 
 - Registry:`registerToken(token, complement, conditionId)` 仅 admin(`CTFExchange.sol:111`);`_registerToken` 拒绝相等、为 0、已注册(`Registry.sol:41-43`),双向写入(`:45-47`)。`validateTokenId` 用 `complement==0` 判未注册(`:37-39`)。**合约不会去 CTF 核对 tokenId 与 conditionId 是否真对应**——注册靠 admin 正确,属于运维风险。
 - Pause:`paused` 只拦三个入口(`Pausable.sol:6-23`)。
 - Auth:`admins`/`operators` 两张映射(`Auth.sol:10-13`);构造者自动获得两个角色(`:25-28`);admin 可增删两类角色(`:41-68`);部署脚本先授权给目标 admin 再让部署者 `renounce`(`ExchangeDeployment.s.sol:26-31`)。注意:本仓里 Exchange 用的是 `Auth.sol`;`src/common/auth/Authorized.sol` 在 `src/exchange` 中**没有被继承**(grep 可证)。
 - 重入:`ReentrancyGuard.sol:7-18`(Solmate 魔改,`require(locked != 2, "REENTRANCY")`)。为什么需要:转 ERC1155 会触发接收方回调(`TransferHelper.sol:35`),而撮合中途 Exchange 持有用户资金。`cancelOrder` 只写状态,没有加锁。
 
-### 3.7 角色与信任边界
+#### 3.7 角色与信任边界
 
 | 角色 | 能做 | 不能做(代码依据) |
 |---|---|---|
@@ -175,11 +336,15 @@ taker 收尾:taking 改为 Exchange 里该资产的全部余额(:149,371-375)—
 
 用户还需要事先授权:`USDC.approve(exchange)` 与 `CTF.setApprovalForAll(exchange)`——都由 maker(钱包)发起。
 
-## 4. 带数字走一遍
+
+</details>
+
+<details>
+<summary>四节数字例子的逐步调用走读与实测对照(价格换算、交叉判定、matchOrders 参数、手续费表)</summary>
 
 约定:为读数方便,下面的份额与 USDC 都写成"整数个"(源码里是 ×1e6)。费用算例才显式用 ×1e6,因为整数除法会把 0.5 个最小单位截成 0。
 
-### 4.1 价格换算(脚本输出节选)
+#### 4.1 价格换算(脚本输出节选)
 
 | 订单 | price | 说明 |
 |---|---|---|
@@ -197,7 +362,7 @@ taker 收尾:taking 改为 Exchange 里该资产的全部余额(:149,371-375)—
 
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_revert_notCrossing_normal、test_revert_notCrossing_mint、test_revert_notCrossing_merge(BUY 0.60 vs SELL 0.65、MINT 0.60 + 0.35、MERGE 0.45 + 0.60 都报 `NotCrossing`),forge 输出见 [合约实测报告](08-lab-report.md)。
 
-### 4.2 NORMAL:买单 vs 卖单直接对换
+#### 4.2 NORMAL:买单 vs 卖单直接对换
 
 订单(取自 `docs/Overview.md` 场景 1):A 买 100 份 @0.5(`makerAmount=50, takerAmount=100`);B 卖 50 份 @0.5(`makerAmount=50, takerAmount=25`)。
 
@@ -213,7 +378,7 @@ taker 收尾:taking 改为 Exchange 里该资产的全部余额(:149,371-375)—
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_normal_buyVsSell(换了一组数:alice 挂买单 0.40 买 100 份、付 40 USDC,bob 主动卖 100 份、最低 0.30;按挂单价 0.40 成交,bob 多得 10 USDC 价格改善,抵押品守恒、交易所事后不持有任何资产),forge 输出见 [合约实测报告](08-lab-report.md)。
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_revert_tooLittleTokensReceived(反例:第一个参数写成买单,taker 要 100 A、maker 只给 25 A,抛 `TooLittleTokensReceived`;正确写法 `matchOrders(卖单, [买单], …)` 成交),forge 输出见 [合约实测报告](08-lab-report.md)。
 
-### 4.3 MINT:两个买单,互补代币,抵押品 split
+#### 4.3 MINT:两个买单,互补代币,抵押品 split
 
 A 买 100 份 YES(A) @0.5(`50→100`);B 买 50 份 NO(A') @0.5(`25→50`)。0.5+0.5=1,交叉。调用:`matchOrders(takerOrder=B买A', [A买A], 25, [25])`。
 
@@ -227,7 +392,7 @@ A 买 100 份 YES(A) @0.5(`50→100`);B 买 50 份 NO(A') @0.5(`25→50`)。0.5+
 
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_mint(alice 买 100 A @0.60、bob 买 100 A' @0.40,100 USDC 锁进 CTF)与 test_mint_priceImprovementRefund(bob 愿付 0.65,退回 5.000000 USDC),forge 输出见 [合约实测报告](08-lab-report.md)。
 
-### 4.4 MERGE:两个卖单,互补代币,merge 回抵押品
+#### 4.4 MERGE:两个卖单,互补代币,merge 回抵押品
 
 A 卖 50 份 YES 要 25 USDC(0.5);B 卖 100 份 NO 要 50 USDC(0.5)。0.5+0.5 ≤ 1 交叉。调用:`matchOrders(takerOrder=A卖, [B卖A'], 50, [50])`。
 
@@ -239,7 +404,7 @@ A 卖 50 份 YES 要 25 USDC(0.5);B 卖 100 份 NO 要 50 USDC(0.5)。0.5+0.5 �
 
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_merge(换数:alice 卖 100 A @0.40、bob 卖 100 A' 最低 @0.50,merge 出 100 USDC,alice 得 40、bob 得 60——bob 要价 50、多得 10),forge 输出见 [合约实测报告](08-lab-report.md)。
 
-### 4.5 部分成交与手续费
+#### 4.5 部分成交与手续费
 
 部分成交:A 买单 (50→100),卖单分别吃 25 USDC、15 USDC,`remaining` 依次为 25、10;第三次想吃 20 > 10,抛 `MakingGtRemaining`。
 
@@ -259,6 +424,12 @@ A 卖 50 份 YES 要 25 USDC(0.5);B 卖 100 份 NO 要 50 USDC(0.5)。0.5+0.5 �
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_fee_symmetryTable(200bps、100 份:买 A @0.50 费 2 份;卖 A' @0.50 费 1 USDC;买 A @0.10 费 2 份;卖 A @0.90 费 0.2 USDC;买 A @0.90 费 0.222222 份;卖 A' @0.10 费 0.2 USDC)与 test_fee_normal_200bps(两侧都签 200bps、成交价 0.40:买方费 2 份折合 0.8 USDC,卖方费 0.8 USDC,两侧同价值),forge 输出见 [合约实测报告](08-lab-report.md)。
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_partialFills_remaining 与 test_revert_takerOverfill(remaining 25 → 10,第 3 笔想吃 20 > 10 抛 `MakingGtRemaining`;吃完后 `isFilledOrCancelled=true`),forge 输出见 [合约实测报告](08-lab-report.md)。
 > 实测:everything-solidity/prediction-market/test/Exchange.t.sol::test_cancelOrder、test_nonce_incrementInvalidatesOldOrders、test_expiration、test_revert_feeTooHigh(`OrderFilledOrCancelled` / `InvalidNonce` / `OrderExpired` / `FeeTooHigh`;非 maker 取消 `NotOwner`),forge 输出见 [合约实测报告](08-lab-report.md)。
+
+
+</details>
+
+<details>
+<summary>验算脚本与输出(evmlite / EIP-712 / calc_match)</summary>
 
 ### 4.6 脚本与输出
 
@@ -564,29 +735,21 @@ for nm, side, mk, tk, toks in [("买 100 A @0.50", BUY, 50, 100, 100), ("卖 100
 
 </details>
 
-## 5. 结构图
+</details>
 
-```mermaid
-flowchart LR
-  U1["用户 A 钱包<br/>签名订单"] -->|"提交签名订单"| ME["链下撮合引擎<br/>订单簿 风控 撤单"]
-  U2["用户 B 钱包<br/>签名订单"] -->|"提交签名订单"| ME
-  ME -->|"撮合结果"| OP["Operator 账户<br/>onlyOperator"]
-  OP -->|"matchOrders"| EX["CTFExchange"]
-  AD["Admin<br/>暂停 注册 设工厂 增删角色"] -.->|"配置"| EX
-  EX -->|"MINT 调 splitPosition<br/>MERGE 调 mergePositions"| CTF["ConditionalTokens"]
-  EX -->|"transferFrom<br/>safeTransferFrom"| W["用户钱包资产<br/>USDC 与 ERC1155"]
-```
+<details>
+<summary>引用约定、版本提示与未能核实项</summary>
 
-```mermaid
-flowchart TD
-  S["taker 与 maker 的 side"] --> Q1{"side 相同吗"}
-  Q1 -->|"一买一卖"| N["COMPLEMENTARY<br/>tokenId 必须相同<br/>直接对换"]
-  Q1 -->|"都是 BUY"| M["MINT<br/>tokenId 互为 complement<br/>买价之和不小于 1"]
-  Q1 -->|"都是 SELL"| G["MERGE<br/>tokenId 互为 complement<br/>卖价之和不大于 1"]
-  M --> Sp["splitPosition<br/>抵押品变一对代币"]
-  G --> Mg["mergePositions<br/>一对代币变抵押品"]
-```
+> 引用约定:`文件:行号` 均指 `prediction-market/lib/ctf-exchange/src/exchange/` 下的文件(仓库 HEAD `ed5c770`,已被官方标记为归档,README 指向 V2,V2 本文档未覆盖)。
+> 数字与行为以源码和脚本为准;本章所有数字都由文末 `<details>` 里的脚本验算过,并在真实合约上用 Foundry 复跑了一遍(见各节「实测」行与 [合约实测报告](08-lab-report.md),与 Python 验算无数值不一致)。
+> 版本提醒:本章讲的是 `ctf-exchange@ed5c770`(含 `POLY_1271`)。neg-risk 仓库钉的子模块是更老的 `ctf-exchange@2745c30`(只有 EOA / POLY_PROXY / POLY_GNOSIS_SAFE 三种签名类型,无 `POLY_1271`),细节见 [06 章开头的版本差异框](06-neg-risk.md)。
 
-## 6. 一句话主旨
+</details>
 
-Exchange 只做三件事:**验签名、按签名价记账、原子交换**,其余(撮合、排序、撤单)都在链下;MINT/MERGE 靠 A + A' = 1 把两本订单簿合成一本。下一章讲订单里 `maker`/`signer`/`signatureType` 怎么让"智能钱包用户"也能被验证:[下一章:签名与 Safe 校验](05-signatures-safe.md);上一章回顾 [Oracle 与 UMA 适配器](03-oracle-uma.md),后面进入 [NegRisk 多结果市场](06-neg-risk.md)。
+## 八、一句话主旨
+
+Exchange 只做三件事:**验签名、按签名价记账、原子交换**,其余(撮合、排序、撤单)都在链下;MINT/MERGE 靠 A + A' = 1 把 YES 簿和 NO 簿合成一本。
+
+**你现在能做什么**:给定两张订单,判断它会走 NORMAL、MINT 还是 MERGE,算出双方的余额变化和 CTF 里抵押品的流向;能解释价格改善归谁;能对接 Exchange 的授权与取消。
+
+**通向哪篇**:下一章讲订单里 `maker`、`signer`、`signatureType` 怎么让智能钱包用户也能被验证:[下一章:签名与 Safe 校验](05-signatures-safe.md);上一章回顾 [Oracle 与 UMA 适配器](03-oracle-uma.md),后面进入 [NegRisk 多结果市场](06-neg-risk.md)。

@@ -2,10 +2,143 @@
 authors: [ivanzzeth]
 created: 2026-12-15
 status: stable
-description: "NegRisk 多结果市场"
+description: "多结果市场怎么在链上保证「至多一个赢家」,以及 convertPositions 如何把 m 个 NO 换成 (m−1) 份 USDC 加其余 YES。含可玩的转换实验与逐行源码走读。"
 ---
 
 # NegRisk 多结果市场
+
+> 上一章：[签名与 Safe 校验](05-signatures-safe.md)。基础见 [ConditionalTokens 框架](02-conditional-tokens.md) 与 [Oracle 与 UMA 适配器](03-oracle-uma.md)。
+
+## 钩子：谁赢总统选举？
+
+候选人 A、B、C，只有一个会赢。最朴素的做法：每人开一个「会赢吗」的二元市场，各有一对 YES/NO。看起来没毛病，其实有四个洞：
+
+1. **三个 YES 的价格之和没人保证等于 1**。比如 YES(A)=0.52、YES(B)=0.35、YES(C)=0.18，加起来 1.05（假设价格，仅说明）。三个市场互不相干，只能靠套利者慢慢抹平。
+2. **套利要锁钱**。想吃掉 1.05 这一档，得买齐所有 NO，然后等到所有问题都结算才能拿回钱。
+3. **「只能有一个赢家」不在链上**。三个问题各问一次预言机，完全可能两个都答 YES。
+4. **NO(A) 的意思悬空**。直觉上 NO(A) 就是「B 或 C 赢」，但独立市场里这只是一句话，不是合约里能兑换的等式。
+
+NegRisk 的做法：仍然用 N 个二元市场，在外面套一层 Adapter（适配器合约），做两件事：（a）在链上强制**至多一个 YES**；（b）提供 `convertPositions`，把若干 NO 换成互补的 YES 加 USDC。
+
+## 一、直觉：NO(A) 和「YES(B)+YES(C)」是同一件事
+
+### 先看收益表
+
+每份代币到期兑付多少 USDC（A、B、C 分别表示谁赢）：
+
+| 持仓 | A 赢 | B 赢 | C 赢 |
+|---|---|---|---|
+| 1 NO(A) | 0 | 1 | 1 |
+| 1 YES(B) + 1 YES(C) | 0 | 1 | 1 |
+| 1 NO(A) + 1 NO(B) | 1 | 1 | 2 |
+| 1 USDC + 1 YES(C) | 1 | 1 | 2 |
+
+两两相等。把每一行读成一个「收益向量」：NO(A) 是 (0,1,1)，YES(B)+YES(C) 也是 (0,1,1)。**敞口 (exposure) 就是这个向量**，convert 做的是「保持向量不变，换一种持有形式」。
+
+> 📌 **类比到此为止**：「换零钱」在「总价值不变、面额变了」上成立。但换零钱永远等价，而 convert 在一个角落并不等价：没人赢的那一格，见第四节。
+
+### 恒等式
+
+持有 S 个候选人的 NO，每个 1 份，共 m 个。设赢家是 w：这堆 NO 里恰好少付了「w 在 S 里」那一份，所以
+
+```
+m 个 NO  =  (m−1) 份 USDC  +  S 之外每个候选人的 YES 各 1 份
+```
+
+用 A、B、C 带数字验：m=2（NO(A)+NO(B)）→ 1 USDC + YES(C)，就是上表最后一行。m=1 时 USDC 是 0：一个 NO 直接等于「其余所有 YES」。
+
+```mermaid
+flowchart LR
+  S["你交出 m 个 NO"] --> C{"convertPositions"}
+  C --> U["(m−1) 份 USDC"]
+  C --> Y["其余 N−m 个候选人的 YES 各 1 份"]
+  C --> B["交出的 NO 被转入销毁地址"]
+```
+
+## 二、一步步走：100 份 NO(A) 能换到什么
+
+设 3 个候选人，你手里有 100 份 NO(A)。选哪些 NO 去换，结果如下（USDC 与代币同精度，不计 gas）：
+
+| 交出的 NO | 位掩码 indexSet | 拿到 USDC | 拿到的 YES |
+|---|---|---|---|
+| NO(A) ×100 | `0b001` | 0 | YES(B)=100, YES(C)=100 |
+| NO(A)+NO(B) 各 ×100 | `0b011` | 100 | YES(C)=100 |
+| NO(A)+NO(B)+NO(C) 各 ×100 | `0b111` | 200 | 无 |
+
+USDC 就是 `(m−1) × 份数`：m=1→0，m=2→100，m=3→200。**位掩码** indexSet 只是把「换哪几个」写成一个数：第 i 位为 1 表示换第 i 个候选人的 NO，A 是第 0 位。
+
+**为什么 CTF 自己做不到？** [ConditionalTokens 框架](02-conditional-tokens.md) 里 token 只有两条出路：成对 merge 回抵押品，或结算后 redeem。「拿出 USDC 却不销毁完整的一组」它没有。NegRisk 的解法是把抵押品换成一个 Adapter 能直接铸造、也能直接放出真 USDC 的**包装抵押 (WrappedCollateral, WCOL)**，这样 Adapter 能凭空多铸一部分 YES，再把 `(m−1)` 份真 USDC 发给你。逐行细节在文末折叠块。
+
+**手续费**：费率 feeBips=100（1%），换 NO(A)+NO(B)，100 份。`fee = 100×100/10000 = 1`，你拿 99 USDC + 99 YES(C)，Vault（收费账户）拿 1 USDC + 1 YES(C)。
+
+## 三、试一试：自己换一次
+
+```interactive type="negrisk-convert-lab"
+```
+
+试一试：
+
+1. 保持 N=3，只勾选 NO(A)，点 convert：USDC 是 0，拿到 YES(B)、YES(C) 各 100；表里单一赢家那几行的「差」全是 0，只有「无人赢」一行是 -100。
+2. 再勾上 NO(B)：USDC 变成 100，只剩 YES(C)；表里「无人赢」仍是 -100，还是只少一份。
+3. 把 N 拉到 6、全部勾选：USDC = (6−1)×100 = 500，没有 YES，仍然是单一赢家差 0、无人赢差 -100。再把费率调到 100，看差为负的部分就是交给 Vault 的手续费。
+
+## 四、唯一不等价的格子：无人赢
+
+表里最后一行：转换前 NO(A) 在「无人赢」时照样兑付 100（因为 A 没赢，NO 值 1），转换后的 YES(B)+YES(C) 一个都没赢，是 0。
+
+| 赢家 | 原样持 NO(A) | 转换后 YES(B)+YES(C) |
+|---|---|---|
+| A | 0 | 0 |
+| B | 100 | 100 |
+| C | 100 | 100 |
+| 无人 | 100 | **0** |
+
+收益向量（结局顺序 A,B,C,无人）：NO(A)=(0,1,1,1)，转换后 (0,1,1,0)；差向量永远是 (0,0,0,1)。换 m 个 NO 时同理：无人赢时转换者**恰好少 1 份**（每份）USDC。所以用 convert 的前提是「候选名单完备，一定有人赢」，这是**市场设计假设**，合约不替你保证。
+
+```mermaid
+flowchart TD
+  W{"结算结果"} -->|"某个候选人赢"| E["转换前后兑付相同"]
+  W -->|"无人赢 如全报 NO"| L["转换者少 1 份<br/>该份留在 WCOL 里取不出"]
+```
+
+> ⚖️ **这条的边界**：「NegRisk 保证多结果市场不会出错」不成立，它保证的是「至多一个 YES」，不保证「恰好一个」。完备性与可结算性由市场创建者负责；一旦失败，只能靠管理员的 flag + emergencyResolve 解决，那就是信任管理员。
+
+## 五、应用
+
+**金融 / 投资：用 convert 做套利，不锁钱。** 假设（非行情）10 个候选人的 YES 价格之和为 1.05。买齐 10 个 NO 的成本是每组 `10 − 1.05 = 8.95`，买 100 组花 895。独立市场里这 895 要锁到全部结算；NegRisk 里调一次 `convertPositions(marketId, 0b1111111111, 100)`，m=10，立刻收回 `(10−1)×100 = 900` USDC，仓位清零。不计滑点和手续费，账面差 5。只能做 ΣYES>1 这一侧：ΣYES<1 时买齐 YES 到期固定兑付 1，但 Adapter 里没有「把一整组 YES 换回 USDC」的函数，只能持有到结算。
+
+**投资：一份钱覆盖多个结局。** N=10，投入 100 USDC split 出 YES(A)+NO(A)，再 convert NO(A)（m=1，不需要抵押）换成 YES(B)…YES(J)。你持有 10 种 YES 各 100，却只投入了 100 USDC；独立市场里等价头寸要 1000 USDC。不论谁赢，这套 YES 到期恰好兑付 100。
+
+**软件工程：对接合约与写测试。** ① 调用前先 `ctf.setApprovalForAll(adapter, true)`，否则 Adapter 拉不动你的 token。② indexSet 必须满足 `1 ≤ indexSet < 2^questionCount`，前端先校验。③ gas 随 N 线性增长（仓库测试上限 32）。④ 测试断言可直接用上面的表：m=2、100 份应得 100 USDC + 100 YES；feeBips=100 应得 99；份数 99 时手续费向下取整为 0。⑤ 先建完所有问题再开放转换：若转换之后才加入新候选人，旧的 YES 组合不包含他。
+
+## 六、结构图
+
+```mermaid
+flowchart LR
+  U["用户或 Exchange"] -->|"split merge convert redeem"| NRA["NegRiskAdapter"]
+  OP["NegRiskOperator"] -->|"prepare 与 reportOutcome"| NRA
+  UMA["UmaCtfAdapter"] -->|"reportPayouts"| OP
+  NRA -->|"ERC1155 oracle 是 Adapter"| CTF["ConditionalTokens"]
+  NRA -->|"wrap unwrap mint release"| WC["WrappedCollateral"]
+  CTF -->|"以 WCOL 为抵押"| WC
+  WC -->|"持有真 USDC"| USDC["USDC"]
+  NRA -->|"手续费 USDC 与 YES"| V["Vault"]
+```
+
+## 主旨
+
+NegRisk 的本质是把「互斥」写进链上，并用一个可铸造的包装抵押品让 `m 个 NO = (m−1) USDC + 其余 YES` 成为一步原子操作；它省的是资金占用，代价是偿付靠 Adapter 自己记账，以及对「结果集恰好一个赢家」的信任。
+
+**你现在能做什么**：在白板上推出 convert 的恒等式，算出任意 m 个 NO 能换回多少 USDC 和哪些 YES，指出无人赢时会少 1 份，并算出一次 10 候选人套利占用的资金。
+
+**通向哪篇**：下一步看手续费怎么算、怎么收：[交易所手续费模块](07-fee-module.md)；想核对本章所有数字的合约实测：[合约实测报告](08-lab-report.md)。
+
+---
+
+下面是进阶内容，主线读完可以直接跳过。
+
+<details>
+<summary>版本锚点与版本差异（务必看）</summary>
 
 > 上一章：[签名与 Safe 校验](05-signatures-safe.md)。基础见 [ConditionalTokens 框架](02-conditional-tokens.md) 与 [Oracle 与 UMA 适配器](03-oracle-uma.md)。
 >
@@ -17,33 +150,11 @@ description: "NegRisk 多结果市场"
 > - **NegRisk 仓库钉的 `exchange-fee-module@9abb8cd` 比 `1a3c31c` 老**：旧版 `matchOrders(takerOrder, makerOrders, takerFillAmount, makerFillAmounts, makerFeeRate)` **只有一个费率参数 `makerFeeRate`**，没有 `takerReceiveAmount`、`takerFeeAmount`、`makerFeeAmounts`，也没有 `Collector`。
 > - 所以 [06b](07-fee-module.md) 描述的**七参数 `matchOrders` 只对新版成立**，不能直接套到 NegRisk 部署上；"NegRisk 版 Exchange / FeeModule"实际接的是更老的接口。本章 3.8 里 `NegRiskCtfExchange` 继承的是 `../lib/ctf-exchange` 即老版本；用 `diff -rq` 比较了两版 `ctf-exchange/src`，除 `OrderStructs.sol`、`Signatures.sol`（以及测试与 dev 脚本）外文件逐字相同，所以 `Trading.sol` 的撮合与 `CalculatorHelper.sol` 的费用公式两版一致，差别只在签名类型。费用模块一侧老版本的 `FeeModule.sol`、`CalculatorHelper.sol`、`Structs.sol` 等多个文件与新版都有差异，仅核对了 `matchOrders` 签名，其余**未逐一核对**。
 > - 实际线上 NegRisk 部署用的是哪个提交，本地资料里**未能核实**。
-> 行号写法 `文件:行`，不带前缀的 `NegRiskAdapter.sol` 等都在 `neg-risk-ctf-adapter/src/` 下。
 
-## 0. 钩子：谁赢总统选举？
+</details>
 
-候选人 A、B、C，只有一个会赢。最朴素的做法：每人开一个二元市场「A 会赢吗」「B 会赢吗」「C 会赢吗」，各自一对 YES/NO。这样做有四个问题：
-
-1. **YES 价格之和没人保证等于 1**。三个市场彼此独立，YES(A)=0.52、YES(B)=0.35、YES(C)=0.18 加起来 1.05（假设价格，仅说明）。合约层面没有任何东西把三个价格绑在一起，只能靠套利者去抹平。
-2. **套利要锁资金**。要抹平 ΣYES>1，得买齐所有 NO：N 个候选人，成本 `N − ΣYES`，到期固定回收 `N − 1`。这笔钱在所有问题结算前出不来。
-3. **互斥性不在链上**。三个问题各自问 UMA，UMA 完全可能对两个问题都答 YES，或者都答 NO。链上没有「只能有一个 YES」的约束。
-4. **「NO(A)」的含义悬空**。直觉上 NO(A) = 「A 不赢」 = 「B 或 C 赢」，但独立市场里这是一句话，不是合约里的等式，不能兑换。
-
-NegRisk 做的事：仍然用 N 个**二元** condition（因为 UMA 适配器只会答二元问题，见 上游仓库 Polymarket/uma-ctf-adapter 的 `src/UmaCtfAdapter.sol:110`（@ `8b76cc9`） 里 `prepareCondition(address(this), questionID, 2)`），但在它们外面套一个 Adapter，（a）在链上强制「至多一个 YES」，（b）提供 `convertPositions`：把若干 NO 换成互补的 YES 加抵押品。
-
-## 一、直觉
-
-先看收益表（每份代币到期兑付多少 USDC），A/B/C 是谁赢：
-
-| 持仓 | A 赢 | B 赢 | C 赢 |
-|---|---|---|---|
-| 1 NO(A) | 0 | 1 | 1 |
-| 1 YES(B) + 1 YES(C) | 0 | 1 | 1 |
-| 1 NO(A) + 1 NO(B) | 1 | 1 | 2 |
-| 1 USDC + 1 YES(C) | 1 | 1 | 2 |
-
-两两相等。这就是 README 第 8 行的例子：NO(A)+NO(B) 与 「1 USDC + 1 YES(C)」在三种结局下价值一样。`convertPositions` 的工作就是让你在链上直接做这种「换底」。它不是对冲，是**同一个敞口的另一种写法**；唯一不等价的是「无人赢」那一格，见 7.2。
-
-「敞口」可以直接读成收益向量：NO(A) 的向量是 `(0,1,1)`，等价于 YES(B)+YES(C)。「风险敞口、对冲、负向风险」落在这里：敞口 = 各结局下的兑付向量；对冲 = 叠加一个向量去抵消；convert 保持向量不变，只换成分与抵押。
+<details>
+<summary>从零推导：恒等式、位掩码、WCOL 与销毁地址</summary>
 
 ## 二、从零推导
 
@@ -68,6 +179,11 @@ m 个 NO(i∈S)  ≡  (m−1) USDC  +  每个 j∉S 的 YES(j) 各 1 份
 **2.4 解法：把抵押品换成一个可由 Adapter 铸造的包装币。** `WrappedCollateral`（WCOL）：真 USDC 存在 WCOL 合约里；WCOL 本身是 ERC20，被拿去当 CTF 的抵押品。Adapter 是 WCOL 的 owner，可以不经 USDC 直接 `mint`（给合成出来的 YES 上抵押），也可以不销毁 WCOL 直接 `release` 真 USDC（把 `(m−1)` 份发给用户）。这样 CTF 内部的 WCOL 数量与 WCOL 合约里的 USDC 数量在转换后**不再相等**，由 Adapter 自己保证偿付（见 7.1 与 4.4 的证明）。README 第 10 行的原话是同样的意思：一旦抵押品被 split，只有 merge 与 redeem 两条路，所以用 WCOL 让 Adapter 能单独管理 USDC。
 
 **2.5 被换进去的 NO 怎么办。** 转换产生的 NO（用户交出的，以及 Adapter 为造 YES 而 split 出的配对 NO）不能再被兑付，否则抵押被重复领取。源码把它们转进一个没人控制的地址 `NO_TOKEN_BURN_ADDRESS`（`:315-328`）。
+
+</details>
+
+<details>
+<summary>合约源码逐行走读（ID 编码、split/merge、convertPositions、Operator、Exchange 差别）</summary>
 
 ## 三、对照源码
 
@@ -152,7 +268,7 @@ flowchart TD
 
 ### 3.7 「Other / 占位」与「全部为 NO」、无效结果
 
-- 合约里**没有** Other 或占位这个概念，只有「第 i 个 question」。仓库 `src/` 与 `docs/` 全文也搜不到 other/placeholder。所以「Other」是上层约定：要让「恰好一个 YES」成立，候选人列表必须**完备**，不在列表里的人只能被一个「Other」问题兜住。这条要求写在 README 第 27 行：「不应出现所有问题都 resolve 成 No 的情况」。Polymarket 具体怎么做 Other/占位，属于产品层，本地资料里没有，未能核实。
+- 合约里**没有** Other 或占位这个概念，只有「第 i 个 question」。仓库 `src/` 与 `docs/` 全文也搜不到 other/placeholder。所以「Other」是上层约定：要让「恰好一个 YES」成立，候选人列表必须**完备**，不在列表里的人只能被一个「Other」问题兜住。这条要求写在 README 第 27 行：「不应出现所有问题都 resolve 成 No 的情况」。线上产品具体怎么做 Other/占位，属于产品层，本地资料里没有，未能核实。
 - **全部为 NO**：合约不拦。`reportOutcome(false)` 不改任何状态，`determined` 永远为 false，每个 NO 都可兑付 1；这时 convert 过的仓位比转换前**少值**（`docs/NegRiskAdapter.md:78`）。结果上看是 Adapter 里多出被销毁 NO 对应的 USDC，永远取不出（4.2）。
 - **无效结果 `[1,1]`**：`UmaCtfAdapter._constructPayouts` 对价格 0.5 返回 `[1,1]`（`UmaCtfAdapter.sol:461-487`，注释明说「a tie is not a valid outcome when used with the NegRiskOperator」）。Operator 在 `:150` 拒绝。因为 UMA 的 `_resolve` 先 `resolved = true` 再调 `ctf.reportPayouts`（`UmaCtfAdapter.sol:426-436`），整笔交易 revert，所以 `resolved` 回滚、该问题**卡在 UMA 侧反复 revert**，只能走 flag → emergencyResolve。其中"Operator 对 `[1,1]` 直接 revert"已实测（test_operator_reportPayouts_validation：`[1,1]`、`[0,0]`、长度不为 2、未知 requestId、重复上报都 revert）；"UMA 一侧 `resolved` 回滚、问题卡在反复 revert"这条因果链仍是读代码推出的，未跑测试（Foundry 工程未覆盖 UMA 适配器）。
 - **两个问题都答 YES**：第二个在 `reportOutcome` 处 revert（`MarketAlreadyDetermined`），Operator 的 `resolveQuestion` 跟着 revert，该问题同样卡住。README 第 27 行把这当作「创建者要保证不发生」的责任。
@@ -176,9 +292,15 @@ flowchart TD
 
 手续费模块见 [06b](07-fee-module.md)，`NegRiskFeeModule.sol` 同理：只多两条 `setApprovalForAll`，并要求被加为 Adapter 的 admin。
 
+
+</details>
+
+<details>
+<summary>已核对的数字与实测引用（转换表、四种结局、手续费）</summary>
+
 ## 四、带数字走一遍（脚本验算）
 
-设置：3 个候选人 A/B/C，USDC 与代币同精度，不计 gas。用户 U 持有 NO(A)=100。下面所有数字来自文末 `<details>` 里的脚本。它在 Python 里逐行复刻 `splitPosition / convertPositions / reportOutcome / redeemPositions` 的账本变化。
+设置：3 个候选人 A/B/C，USDC 与代币同精度，不计 gas。用户 U 持有 NO(A)=100。下面所有数字来自下面折叠块里的脚本。它在 Python 里逐行复刻 `splitPosition / convertPositions / reportOutcome / redeemPositions` 的账本变化。
 
 ### 4.1 转换会得到什么
 
@@ -212,6 +334,9 @@ flowchart TD
 > 实测：everything-solidity/prediction-market/test/NegRisk.t.sol::test_convert_fee_100bips（用户 99 USDC + 99 YES(C)，Vault 1 USDC + 1 YES(C)）与 test_convert_fee_roundsDown（amount=99 个原始单位、feeBips=100 时 fee = floor(99×100/10000) = 0，用户全拿），forge 输出见 [合约实测报告](08-lab-report.md)。
 
 **4.4 偿付为什么不会穿底**（证明放折叠）：
+
+
+</details>
 
 <details>
 <summary>用「储备 − 活跃索偿」不变量证明</summary>
@@ -322,6 +447,9 @@ N=10 持有 YES 种类: 10
 
 </details>
 
+<details>
+<summary>资金效率的实测口径与单向性说明</summary>
+
 ## 五、为什么能提高资金效率
 
 **例 1：一份钱铸一整组 YES。** N=10 候选人。U 只做两步：`splitPosition(conditionId(A), 100)` 投入 100 USDC，得 YES(A)+NO(A)；再 `convertPositions(marketId, 0b1, 100)`，NO(A) 换成 YES(B)…YES(J)（`m=1`，无抵押品）。脚本验证：U 持有 10 种 YES 各 100，投入只有 100 USDC。独立二元市场里每种 YES 都要单独 split 一次，等价头寸要 1000 USDC。这 10 个 YES 是一整套完备组合，不论谁赢到期都恰好兑付 100（脚本逐个赢家验证过），所以 100 USDC 的价值没有凭空放大，只是**同样的 100 USDC 能同时覆盖 10 个结局**，而不用先去市场上把 10 个 NO 卖掉才能腾出资金。
@@ -332,19 +460,10 @@ N=10 持有 YES 种类: 10
 
 单向性：上面是 ΣYES>1 那一侧（买 NO → 立即换回现金）。ΣYES<1 那一侧，买齐 YES 到期固定兑付 1，但 Adapter 里没有「把一整组 YES 换回 USDC」的函数，所以只能持有到结算。这是通读全部函数后的结论，源码里没有反向的 `convert`。
 
-## 六、结构图
+</details>
 
-```mermaid
-flowchart LR
-  U["用户或 Exchange"] -->|"split merge convert redeem"| NRA["NegRiskAdapter"]
-  OP["NegRiskOperator"] -->|"prepare 与 reportOutcome"| NRA
-  UMA["UmaCtfAdapter"] -->|"reportPayouts"| OP
-  NRA -->|"ERC1155 oracle 是 Adapter"| CTF["ConditionalTokens"]
-  NRA -->|"wrap unwrap mint release"| WC["WrappedCollateral"]
-  CTF -->|"以 WCOL 为抵押"| WC
-  WC -->|"持有真 USDC"| USDC["USDC"]
-  NRA -->|"手续费 USDC 与 YES"| V["Vault"]
-```
+<details>
+<summary>安全与边界全文（偿付、互斥性、Operator 权力、questionCount 假定）</summary>
 
 ## 七、安全与边界
 
@@ -362,8 +481,4 @@ flowchart LR
 
 **7.6 其他。** convert 对每个 YES 侧问题发一次外部 split，gas 随 n 线性增长（repo 测试上限 32，`ConvertPositions.t.sol:8`）；费用按向下取整，小额可能为 0；Exchange、FeeModule 都要加为 Adapter 的 admin，admin 集合越大攻击面越大。
 
-## 主旨
-
-NegRisk 的本质是把「互斥」写进链上，并用一个可铸造的包装抵押品让 `m 个 NO = (m−1) USDC + 其余 YES` 成为可执行的原子操作；它省的是资金占用，代价是偿付靠 Adapter 自己记账，以及对「结果集恰好一个赢家」的信任。
-
-读完你现在能做的：在白板上推 convert 的恒等式，说出 `mint`/`release` 为什么必须在 WCOL 里，并指出 Operator 现在没有延迟。下一步看手续费怎么算、怎么收：[06b 交易所手续费模块](07-fee-module.md)。
+</details>
